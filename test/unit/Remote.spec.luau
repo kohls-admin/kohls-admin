@@ -733,6 +733,43 @@ describe("Remote · Server Endpoint Authorization & Hostile Client Fuzzing", fun
 					assertGuestInvariants(plr)
 				end,
 			})
+
+			-- 9. Raw multiplexer EVENT and FUNCTION handlers with adversarial wire payloads
+			local remoteModule = sh.Shared.Util.Remote
+			local rawEvent = remoteModule:FindFirstChildOfClass("RemoteEvent")
+			local rawFunction = remoteModule:FindFirstChildOfClass("RemoteFunction")
+			sert.eq(rawEvent ~= nil, true)
+			sert.eq(rawFunction ~= nil, true)
+
+			sert.roblox.fuzzRemote("EVENT (handleEvent)", {
+				runs = 40,
+				maxArgs = 4,
+				makePlayer = function()
+					return guestPlr
+				end,
+				validGen = sert.gen.malformedString(),
+				handler = function(plr: any, id: any, a: any, b: any, c: any)
+					if rawEvent then
+						rawEvent.OnServerEvent:Fire(plr, id, a, b, c)
+					end
+				end,
+				checkState = assertGuestInvariants,
+			})
+
+			sert.roblox.fuzzRemote("FUNCTION (handleServerInvoke)", {
+				runs = 40,
+				maxArgs = 4,
+				makePlayer = function()
+					return guestPlr
+				end,
+				validGen = sert.gen.malformedString(),
+				handler = function(plr: any, id: any, a: any, b: any, c: any)
+					if rawFunction and rawFunction.OnServerInvoke then
+						rawFunction.OnServerInvoke(plr, id, a, b, c)
+					end
+				end,
+				checkState = assertGuestInvariants,
+			})
 		end
 	)
 
