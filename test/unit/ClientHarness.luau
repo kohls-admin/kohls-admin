@@ -138,6 +138,16 @@ local sharedFullCK: any = nil
 local sharedFullPingLabel: any = nil
 local sharedFullMutant: any = nil
 
+local function resetFullClientSut()
+	sharedFullWorld = nil
+	sharedFullServerMounted = nil
+	sharedFullClientMounted = nil
+	sharedFullSK = nil
+	sharedFullCK = nil
+	sharedFullPingLabel = nil
+	sharedFullMutant = nil
+end
+
 local function getOrCreateFullClientSut()
 	if
 		sharedFullWorld
@@ -145,7 +155,7 @@ local function getOrCreateFullClientSut()
 		and sharedFullClientMounted
 		and sharedFullSK
 		and sharedFullCK
-		and sharedFullMutant == (_G :: any).__SERT_MUTANT
+		and sharedFullMutant == sert.mutant()
 		and #sharedFullWorld.scheduler.errors == 0
 	then
 		return sharedFullWorld, sharedFullServerMounted, sharedFullClientMounted, sharedFullSK, sharedFullCK
@@ -258,7 +268,7 @@ local function getOrCreateFullClientSut()
 	sharedFullSK = sK
 	sharedFullCK = cK
 	sharedFullPingLabel = cK.client.dashboard.Window._instance:FindFirstChild("StatusBar", true).Content.Ping.Label
-	sharedFullMutant = (_G :: any).__SERT_MUTANT
+	sharedFullMutant = sert.mutant()
 
 	return world, srvMounted, cliMounted, sK, cK
 end
@@ -302,6 +312,7 @@ return {
 	setupClientEnv = setupClientEnv,
 	makeInput = makeInput,
 	getOrCreateFullClientSut = getOrCreateFullClientSut,
+	resetFullClientSut = resetFullClientSut,
 	getSharedFullPingLabel = getSharedFullPingLabel,
 	makeFastRun = makeFastRun,
 	newClientUI = newClientUI,

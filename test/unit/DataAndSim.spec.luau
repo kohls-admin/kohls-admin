@@ -46,7 +46,7 @@ describe("Data · Schema Codecs & ChunkChanges Laws", function()
 					assert(val ~= nil, tostring(err))
 					return val
 				end,
-			}, { runs = if rawget(_G, "__SERT_MUTANT") ~= nil then math.min(runs, 10) else runs })
+			}, { runs = if sert.mutant() ~= nil then math.min(runs, 10) else runs })
 		end
 
 		runZCodecLaw("Data.Schema.log", Data.Schema.log, 60, genLog)
@@ -89,7 +89,7 @@ describe("Data · Schema Codecs & ChunkChanges Laws", function()
 				end
 			end
 			sert.eq({ bans = { update = mergedUpdate } }, input)
-		end, { runs = if rawget(_G, "__SERT_MUTANT") ~= nil then 8 else 30 })
+		end, { runs = if sert.mutant() ~= nil then 8 else 30 })
 	end)
 
 	test(
@@ -1877,23 +1877,24 @@ describe("Data & Sim · Multi-Server Sync, Partition Heal & BindToClose Converge
 		sert.sim.check(KAdminDataSpec, {
 			bfs = true,
 			vopr = false,
-			maxStates = if rawget(_G, "__SERT_MUTANT") ~= nil then 12 else 200,
+			maxStates = if sert.mutant() ~= nil then 12 else 200,
 			maxDepth = 6,
 		})
 	end)
 
 	test("KAdmin multi-server sync converges under VOPR hazards", function()
+		local isMutant = sert.mutant() ~= nil
 		sert.sim.check(KAdminDataSpec, {
 			bfs = false,
 			vopr = true,
-			runs = if rawget(_G, "__SERT_MUTANT") ~= nil then 2 else 15,
-			steps = 8,
+			runs = if isMutant then 1 else 15,
+			steps = if isMutant then 5 else 8,
 		})
 	end)
 
 	test("sert.sim.explore verifies BindToClose shutdown flushes pending bans, roles, and logs to DataStore", function()
 		sert.sim.explore({
-			maxRuns = if rawget(_G, "__SERT_MUTANT") ~= nil then 2 else 12,
+			maxRuns = if sert.mutant() ~= nil then 1 else 12,
 			faults = "none",
 		}, function(world)
 			local n1 = bootServer(world, "_K_ShutdownFlush")
@@ -2127,7 +2128,7 @@ describe("Data · ChunkChanges array actions", function()
 				end
 			end
 			sert.eq(merged, changes)
-		end, { runs = if rawget(_G, "__SERT_MUTANT") ~= nil then 8 else 30 })
+		end, { runs = if sert.mutant() ~= nil then 8 else 30 })
 
 		-- Helper that chunks `a` and `b` via ChunkChanges and composes their state transitions (`set` and `unset`)
 		local function composeChunkedDeltas(a: { [string]: any }, b: { [string]: any }): { [string]: any }

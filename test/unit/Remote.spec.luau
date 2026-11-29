@@ -750,8 +750,10 @@ describe("Remote · Server Endpoint Authorization & Hostile Client Fuzzing", fun
 		local RESERVED_PREFIXES = { ",", " ", "`", '"', "@", "$", "%", "*", "~" }
 
 		local simSut: any = nil
+		local simSutMutant: any = nil
 		local function getOrCreateModelSut()
-			if simSut and #simSut.world.scheduler.errors == 0 then
+			local curMutant = sert.mutant()
+			if simSut and simSutMutant == curMutant and #simSut.world.scheduler.errors == 0 then
 				return simSut
 			end
 			local world = sert.sim.new({ backing = true, latency = { remotes = 0.02 } })
@@ -826,6 +828,7 @@ describe("Remote · Server Endpoint Authorization & Hostile Client Fuzzing", fun
 				remotes = remotes,
 				players = players,
 			}
+			simSutMutant = curMutant
 			return simSut
 		end
 

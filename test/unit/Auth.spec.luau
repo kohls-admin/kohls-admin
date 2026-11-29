@@ -1395,7 +1395,7 @@ describe("Auth · Stateful RBAC & Ban Model", function()
 					sert.eq(hBA, hAB)
 				end
 			end,
-			{ runs = if rawget(_G, "__SERT_MUTANT") ~= nil then 10 else 80 }
+			{ runs = if sert.mutant() ~= nil then 10 else 80 }
 		)
 	end
 
@@ -1610,7 +1610,7 @@ describe("Auth · Stateful RBAC & Ban Model", function()
 						end
 					end,
 				},
-			}, { runs = if rawget(_G, "__SERT_MUTANT") ~= nil then 10 else 35, length = 20 })
+			}, { runs = if sert.mutant() ~= nil then 10 else 35, length = 20 })
 		end
 	)
 

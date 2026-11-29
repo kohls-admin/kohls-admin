@@ -3042,6 +3042,164 @@ describe("Chat and Server · Saved logs, sync hooks & 60s command log reveal", f
 			sert.eq(Theme2.Primary:peek(), Color3Dup.fromRGB(18, 18, 21))
 		end
 	)
+
+	test(
+		"Servers publishes in live public servers, suppresses unchanged echoes, honors PrivateServerId guard, and decays knownServerCount",
+		function()
+			local world = sert.sim.new({ backing = true })
+			local server = world:server({ skew = 0 })
+			local sh = Harness.newPeerEnv(server, { isStudio = false })
+			sh.env.game.PrivateServerId = ""
+
+			local runService = sh.env.game:GetService("RunService")
+			local rsMethods = table.clone(rawget(runService, "_methods") or {})
+			rsMethods.IsStudio = function()
+				return false
+			end
+			rawset(runService, "_methods", rsMethods)
+
+			local MessagingService = sh.env.game:GetService("MessagingService")
+			local published = {}
+			local subscribeCount = 0
+			local origMsMethods: { [string]: any } = rawget(MessagingService, "_methods") or {}
+			local origPublish = origMsMethods.PublishAsync
+			local origSubscribe = origMsMethods.SubscribeAsync
+			local msMethods = table.clone(origMsMethods)
+			msMethods.PublishAsync = function(selfMs: any, topic: string, payload: any)
+				if topic == "_KAdminServers" then
+					table.insert(published, payload)
+				end
+				return origPublish(selfMs, topic, payload)
+			end
+			msMethods.SubscribeAsync = function(selfMs: any, topic: string, cb: any)
+				if topic == "_KAdminServers" then
+					subscribeCount += 1
+				end
+				return origSubscribe(selfMs, topic, cb)
+			end
+			rawset(MessagingService, "_methods", msMethods)
+
+			local _K = sh:requireK()
+			local Servers = sh.env:require(sh.Server:WaitForChild("Servers"))
+			local subPlr = sh.env:addPlayer(901, "ServerSubscriber")
+			local nonSubPlr = sh.env:addPlayer(902, "NonSubscriber")
+			local firedServers = {}
+			local origServersFire = _K.Remote.Servers.Fire
+			_K.Remote.Servers.Fire = function(_self, plr, jobId, data)
+				table.insert(firedServers, { plr = plr, jobId = jobId, data = if data then table.clone(data) else nil })
+			end
+
+			Servers.Subscribers[subPlr] = true
+			Servers.start()
+			world:run(0.2)
+			sert.eq(#published, 1)
+			sert.eq(subscribeCount, 1)
+			local firstPub = published[1]
+			sert.eq(firstPub[1], sh.env.game.JobId)
+			sert.eq(firstPub[2], sh.env.game.PlaceId)
+
+			-- Calling Servers.start() again while already running does not spawn a second publish loop
+			Servers.start()
+			world:run(0.1)
+			sert.eq(#published, 1)
+
+			-- Same placeId + count suppresses duplicate remote Fire (`changed == false`); changed count or placeId fires
+			server:spawn(function()
+				MessagingService:PublishAsync("_KAdminServers", { "peer_job_1", 1001, 4, 500, 35 })
+				MessagingService:PublishAsync("_KAdminServers", { "peer_job_1", 1001, 4, 501, 35 })
+				MessagingService:PublishAsync("_KAdminServers", { "peer_job_1", 1001, 5, 502, 35 })
+				MessagingService:PublishAsync("_KAdminServers", { "peer_job_1", 2002, 5, 503, 35 })
+			end)
+			world:run(0.1)
+			local peer1Fires = {}
+			local peer1Places = {}
+			for _, ev in firedServers do
+				if ev.jobId == "peer_job_1" then
+					table.insert(peer1Fires, ev.data and ev.data[2])
+					table.insert(peer1Places, ev.data and ev.data[1])
+				end
+			end
+			sert.eq(peer1Fires, { 4, 5, 5 })
+			sert.eq(peer1Places, { 1001, 1001, 2002 })
+
+			-- Remote.TeleportToServer enforces subscriber, self JobId, known jobId, and matching placeId before forwarding ServerInstanceId
+			local beforeTp = #sh.env.teleports
+			_K.Remote.TeleportToServer._signal:Fire(nonSubPlr, 2002, "peer_job_1")
+			sert.eq(#sh.env.teleports, beforeTp)
+			Servers.Map[sh.env.game.JobId] = { 2002, 1, 500, sh.env.globals.tick(), 35 }
+			_K.Remote.TeleportToServer._signal:Fire(subPlr, 2002, sh.env.game.JobId)
+			Servers.Map[sh.env.game.JobId] = nil
+			sert.eq(#sh.env.teleports, beforeTp)
+			_K.Remote.TeleportToServer._signal:Fire(subPlr, 2002, "unknown_job")
+			sert.eq(#sh.env.teleports, beforeTp)
+			_K.Remote.TeleportToServer._signal:Fire(subPlr, 9999, "peer_job_1")
+			sert.eq(#sh.env.teleports, beforeTp)
+			_K.Remote.TeleportToServer._signal:Fire(subPlr, 2002, "peer_job_1")
+			world:run(0.1)
+			sert.eq(#sh.env.teleports, beforeTp + 1)
+			sert.eq(sh.env.teleports[#sh.env.teleports].options.ServerInstanceId, "peer_job_1")
+
+			-- Map growth (70 remote jobs => countMap = 71) scales publish TTL interval;
+			-- explicit false subscriber disconnects subscriptionConn & halves knownServerCount to 35,
+			-- then periodic cleanup halves 35 to 17 on next tick (published TTL = 17 * 2 + 5 = 39)
+			table.clear(Servers.Map)
+			server:spawn(function()
+				for i = 1, 70 do
+					MessagingService:PublishAsync("_KAdminServers", { `bulk_{i}`, 1001, 1, 500, 600 })
+				end
+			end)
+			world:run(0.2)
+			world:fastForward(16)
+			world:run(0.2)
+			sert.eq(published[#published][5], 147)
+
+			table.clear(Servers.Map)
+			Servers.Subscribers[subPlr] = false
+			Servers.syncSubscription()
+			world:fastForward(72)
+			world:run(0.2)
+			sert.eq(published[#published][5], 39)
+
+			Servers.Subscribers[subPlr] = true
+			Servers.syncSubscription()
+			server:spawn(function()
+				MessagingService:PublishAsync("_KAdminServers", { "peer_job_1", 1001, 5, 502, 35 })
+			end)
+			world:run(0.2)
+			sert.eq(subscribeCount, 2)
+
+			-- Receiving serversSync scales knownServerCount up; periodic loop decays it by half and honors updated interval
+			local countBeforeSync = #published
+			_K.Data.publishTopic("serversSync", { "peer_job_2", 200 })
+			world:fastForward(18)
+			world:run(0.2)
+			sert.eq(#published > countBeforeSync, true)
+			local syncedPub = published[#published]
+			sert.eq(syncedPub[5], 205)
+
+			-- Expiring peer_job_1 clears Map entry, fires nil removal, and halves knownServerCount toward countMap
+			table.clear(firedServers)
+			world:fastForward(40)
+			Servers.syncSubscription()
+			sert.eq(Servers.Map["peer_job_1"], nil)
+			sert.eq(#firedServers, 1)
+			sert.eq(firedServers[1].jobId, "peer_job_1")
+			sert.eq(firedServers[1].data, nil)
+
+			-- Removing all subscribers disconnects MessagingService subscription; PrivateServerId suppresses publish
+			Servers.Subscribers[subPlr] = nil
+			Servers.syncSubscription()
+			sh.env.game.PrivateServerId = "private_server_1"
+			local beforePriv = #published
+			world:fastForward(110)
+			Servers.Enabled = false
+			world:run(1)
+			sert.eq(#published, beforePriv)
+
+			_K.Remote.Servers.Fire = origServersFire
+			server:shutdown()
+		end
+	)
 end)
 
 do

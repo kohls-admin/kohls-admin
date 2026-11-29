@@ -120,7 +120,7 @@ local cachedK: any = nil
 local cachedArgument: any = nil
 
 local function getSharedK(): (any, any)
-	local curMutant = (_G :: any).__SERT_MUTANT
+	local curMutant = sert.mutant()
 	if cachedK == nil or cachedMutant ~= curMutant then
 		local _, _K, Argument = newMountedK({ isStudio = false })
 		cachedK = _K

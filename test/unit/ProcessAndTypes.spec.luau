@@ -256,7 +256,7 @@ describe("Process · Registry & DefaultTypes Contract Laws", function()
 	local propMutant: any = nil
 	local propTypes: any = nil
 	local function getPropTypes()
-		local curMutant = (_G :: any).__SERT_MUTANT
+		local curMutant = sert.mutant()
 		if propTypes == nil or propMutant ~= curMutant then
 			local h = Harness.newEnv()
 			h:requireData()
@@ -2067,7 +2067,7 @@ describe("Process · Command filters & async roles", function()
 	local cachedModelMutant: any = "unset"
 	sert.model("Command Execution, Hook & Request Protocol", {
 		setup = function()
-			local currentMutant = rawget(_G, "__SERT_MUTANT")
+			local currentMutant = sert.mutant()
 			if cachedModelSut ~= nil and cachedModelMutant == currentMutant then
 				local sut = cachedModelSut
 				sut.h.env:step(6)

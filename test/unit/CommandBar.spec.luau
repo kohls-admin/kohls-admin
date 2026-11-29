@@ -322,10 +322,12 @@ describe("Client and UI", function()
 
 		do
 			local cbSut: any = nil
+			local cbSutMutant: any = nil
 			local liveHistory: { string } = {}
 
 			local function getOrCreateCommandBarSut()
-				if cbSut and #cbSut.world.scheduler.errors == 0 then
+				local curMutant = sert.mutant()
+				if cbSut and cbSutMutant == curMutant and #cbSut.world.scheduler.errors == 0 then
 					return cbSut
 				end
 				local world = sert.sim.new({ backing = true })
@@ -401,6 +403,7 @@ describe("Client and UI", function()
 					CompletionData = CompletionData,
 					CommandBar = CommandBar,
 				}
+				cbSutMutant = curMutant
 				return cbSut
 			end
 

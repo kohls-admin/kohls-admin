@@ -493,7 +493,6 @@ describe("Util · Queue, Signal, Tasks, Retry, Defer, Function, Rollout, Suggest
 		r:setFFlagDictionary({ TestFeature = false })
 		sert.eq(r:test(12345), false)
 		r:setFFlagDictionary(nil)
-
 		sert.eq(Util.Rollout.new("2099-01-01", "2099-12-31", "FutureRollout", 1, 1):test(1), false)
 		local earlyRollout = Util.Rollout.new("2000-01-01", "2099-12-31", "EarlyRollout", 1, 1)
 		local earlyHits = 0
@@ -503,6 +502,9 @@ describe("Util · Queue, Signal, Tasks, Retry, Defer, Function, Rollout, Suggest
 			end
 		end
 		sert.eq(earlyHits < 50, true)
+		sert.eq(pcall(Util.Rollout.new, "bad-date", "2025-12-31"), false)
+		sert.eq(pcall(Util.Rollout.new, "2025-01-01", "bad-date"), false)
+		sert.eq(pcall(Util.Rollout.new, "2025-12-31", "2025-01-01"), false)
 	end)
 
 	test(
@@ -809,17 +811,24 @@ describe(
 				-- SafePlayerAdded duplicate PlayerAdded guard & last-player PlayerRemoving cleanup
 				local pA = h.env:addPlayer(50, "PlayerA")
 				local addedCount = 0
-				Util.SafePlayerAdded(function(_plr)
+				local safeConn = Util.SafePlayerAdded(function(_plr)
 					addedCount += 1
 				end)
+				sert.eq(safeConn ~= nil, true)
+				sert.eq(safeConn.Connected, true)
 				sert.eq(addedCount, 1)
 				-- Firing PlayerAdded again for already-processed pA is a no-op (line 25)
 				h.env.Players.PlayerAdded:Fire(pA)
 				sert.eq(addedCount, 1)
-				-- Adding a second player then removing one, then removing the last player clears cache[processed] (lines 14-15)
-				h.env:addPlayer(51, "PlayerB")
+				-- Removing pA clears only processed[pA] while keeping pB processed (kills L11/L12/L32)
+				local pB = h.env:addPlayer(51, "PlayerB")
 				sert.eq(addedCount, 2)
 				h.env:removePlayer(50)
+				h.env.Players.PlayerAdded:Fire(pB)
+				sert.eq(addedCount, 2)
+				h.env.Players.PlayerAdded:Fire(pA)
+				sert.eq(addedCount, 3)
+				safeConn:Disconnect()
 				h.env:removePlayer(51)
 				sert.eq(#h.env.Players:GetPlayers(), 0)
 			end

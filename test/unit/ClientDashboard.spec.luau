@@ -440,10 +440,13 @@ local Vector2 = baseGlobals.Vector2
 local Vector3 = baseGlobals.Vector3
 
 describe("Client and UI", function()
+	sert.beforeAll(ClientHarness.resetFullClientSut)
+
 	describe(
 		"Part 4 · Full Client Initialization, CommandBar, Dashboard Tabs, Network, Notify, Character & Explorer",
 		function()
 			test("initializes full Server + Client pair, Theme, UserFrame, Notify, Announce, and CommandBar", function()
+				ClientHarness.resetFullClientSut()
 				local world, _srvMounted, cliMounted, _sK, cK = getOrCreateFullClientSut()
 				local fastRun = makeFastRun(world)
 
@@ -1804,6 +1807,7 @@ describe("Client and UI", function()
 				local textChat = cK.Service.TextChat
 				-- the server folder doesn't replicate in this world, so add it the way replication would
 				local folder = textChat:FindFirstChild("TextChatCommands_KA")
+				local createdFolder = folder == nil
 				if not folder then
 					folder = cEnv.Instance.new("Folder")
 					folder.Name = "TextChatCommands_KA"
@@ -1895,6 +1899,9 @@ describe("Client and UI", function()
 				end
 				for _, cmd in added do
 					cmd:Destroy()
+				end
+				if createdFolder and folder then
+					folder:Destroy()
 				end
 				world:run(0.1)
 			end)
@@ -2912,6 +2919,8 @@ describe("Client and UI · Dashboard ping & 2026 Compliance", function()
 			peer2:Destroy()
 		end
 	)
+
+	sert.afterAll(ClientHarness.resetFullClientSut)
 end)
 
 do

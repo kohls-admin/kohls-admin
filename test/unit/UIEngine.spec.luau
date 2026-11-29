@@ -107,9 +107,15 @@ describe("Client and UI", function()
 			s1Effect:Destroy()
 
 			-- Invalid state throws
-			sert.eq(pcall(UI.activateState, "not_a_state", "hover"), false)
-			sert.eq(pcall(UI.deactivateState, "not_a_state", "hover"), false)
-			sert.eq(pcall(UI.toggleState, "not_a_state", "hover"), false)
+			local okAct, errAct = pcall(UI.activateState, "not_a_state", "hover")
+			local okDeact, errDeact = pcall(UI.deactivateState, "not_a_state", "hover")
+			local okTog, errTog = pcall(UI.toggleState, "not_a_state", "hover")
+			sert.eq(okAct, false)
+			sert.eq(string.find(tostring(errAct), "Invalid active state", 1, true) ~= nil, true)
+			sert.eq(okDeact, false)
+			sert.eq(string.find(tostring(errDeact), "Invalid active state", 1, true) ~= nil, true)
+			sert.eq(okTog, false)
+			sert.eq(string.find(tostring(errTog), "Invalid active state", 1, true) ~= nil, true)
 
 			-- Luminance & invertLuminance
 			local blackLum = UI.getLuminance(Color3.new(0, 0, 0))
@@ -201,22 +207,79 @@ describe("Client and UI", function()
 			sert.eq(defs.d(), 99)
 			sert.eq(#defs._createdNodes, 3)
 
-			-- UI.textWidth
+			-- UI.textWidth (RichText default false vs true, Width=math.huge, math.ceil, Flux.flush, stale-version & destroy guards)
+			local origTwMethods = rawget(UI.TextService, "_methods")
+			local twMode = "sync"
+			local capturedParams = {}
+			rawset(UI.TextService, "_methods", {
+				GetTextSize = origTwMethods.GetTextSize,
+				FilterStringAsync = origTwMethods.FilterStringAsync,
+				GetTextBoundsAsync = function(_self, params)
+					table.insert(capturedParams, {
+						Text = params.Text,
+						Width = params.Width,
+						RichText = params.RichText,
+					})
+					if twMode == "yield" then
+						cliMounted.env.task.wait(0.1)
+					end
+					return Vector2.new(42.2, 16)
+				end,
+			})
+			local textSig = UI.signal("<b>Hello</b>")
+			local richFlag = UI.signal(true :: boolean?)
+			local twObserved = 0
 			local twSig, twMeasure = UI.textWidth(function()
 				return {
 					{
-						Text = "<b>Hello</b>",
+						Text = textSig(),
 						Font = Font.fromEnum(Enum.Font.Gotham),
 						Size = 16,
-						RichText = true,
+						RichText = richFlag(),
 					},
 				}
 			end)
+			local twWatch = UI.effect(function()
+				twObserved = twSig()
+			end)
+			twWatch:get()
 			sert.eq(twSig:peek() > 0, true)
-			world:run(2)
-			sert.eq(twSig:peek() > 0, true)
+			-- Synchronous rapid invalidation skips superseded deferred probe
+			richFlag:set(nil)
+			textSig("Plain")
+			UI.flush()
+			world:run(0.2)
+			sert.eq(#capturedParams, 1)
+			sert.eq(capturedParams[1].Text, "Plain")
+			sert.eq(capturedParams[1].Width, math.huge)
+			sert.eq(capturedParams[1].RichText, false)
+			sert.eq(twSig:peek(), 43)
+			sert.eq(twObserved, 43)
+
+			-- Updating text mid-yield cancels stale overwrite cleanly; RichText = true preserved
+			twMode = "yield"
+			richFlag(true)
+			textSig("First")
+			UI.flush()
+			world:run(0.02)
+			twSig:set(123)
+			textSig("Second")
+			UI.flush()
+			world:run(0.25)
+			sert.eq(capturedParams[2].RichText, true)
+			sert.eq(twSig:peek(), 43)
+
+			-- Destroying measure bumps version so in-flight probe does not overwrite twSig
+			twSig:set(777)
+			textSig("Cancelled")
+			UI.flush()
+			world:run(0.02)
 			twMeasure:Destroy()
+			world:run(0.2)
+			sert.eq(twSig:peek(), 777)
+			twWatch:Destroy()
 			twSig:Destroy()
+			rawset(UI.TextService, "_methods", origTwMethods)
 
 			-- newSinkHoverState (processed vs unprocessed)
 			local hoverFrame = UI.new "Frame" { Parent = UI.LayerDefault }
@@ -252,6 +315,25 @@ describe("Client and UI", function()
 			local hoverFrame2 = UI.new "Frame" { Parent = UI.LayerDefault }
 			UI.newSinkHoverState(hoverFrame2, externalHover)
 			sert.eq(externalHover(), false)
+			hoverFrame2.InputChanged:Fire(
+				makeInput(
+					cliMounted.env,
+					{ UserInputType = Enum.UserInputType.MouseMovement, Position = Vector3.new(5, 5, 0) }
+				),
+				false
+			)
+			UI.flush()
+			sert.eq(externalHover(), true)
+			sert.eq(rawequal(UI._activeState.hover, externalHover), true)
+			hoverFrame2.InputEnded:Fire(
+				makeInput(
+					cliMounted.env,
+					{ UserInputType = Enum.UserInputType.MouseMovement, Position = Vector3.new(5, 5, 0) }
+				)
+			)
+			UI.flush()
+			sert.eq(externalHover(), false)
+			sert.eq(UI._activeState.hover, nil)
 			hoverFrame2:Destroy()
 
 			-- UI.edit with numeric children (including wrapped class child & preset LayoutOrder), UI.Hook, and DefaultProperties
@@ -263,6 +345,8 @@ describe("Client and UI", function()
 			sert.eq(imgBtn.PressHapticEffect, UI.Haptic.Click)
 
 			local hookedVal = nil
+			local actionTarget = nil
+			local singleCleanSig = UI.signal(1)
 			local customComp = {
 				_instance = UI.new "Frame" {},
 				_content = UI.new "Frame" {},
@@ -273,19 +357,32 @@ describe("Client and UI", function()
 				[1] = child1,
 				[2] = child2,
 				[3] = child3,
+				[1.5] = "ignoredNonInteger" :: any,
+				[4] = function(inst)
+					actionTarget = inst
+				end,
 				[UI.Hook] = {
 					MyState = function(v)
 						hookedVal = v
 					end,
 				},
+				__CLEAN = singleCleanSig,
 			}
 			sert.eq(customComp._instance.Name, "EditedRoot")
+			world:step()
+			sert.eq(rawequal(actionTarget, customComp._instance), true)
 			sert.eq(child1.Parent, customComp._content)
 			sert.eq(child1.LayoutOrder, 1)
 			sert.eq(child2.LayoutOrder, 7)
 			sert.eq(child3._instance.Parent, customComp._content)
 			sert.eq(child3._instance.LayoutOrder, 2)
 			customComp.MyState("updated")
+			UI.flush()
+			sert.eq(hookedVal, "updated")
+			-- Cleanup registered via __CLEAN & [UI.Hook] disconnects on Destroy
+			customComp._instance:Destroy()
+			UI.flush()
+			customComp.MyState("afterDestroy")
 			UI.flush()
 			sert.eq(hookedVal, "updated")
 
@@ -409,7 +506,159 @@ describe("Client and UI", function()
 				end,
 			}
 			sert.eq(reactiveLbl.Text, "InitialTxt")
+
+			-- UI.new unwraps component Parent._instance when _content is nil, and UI.new/UI.edit flush outside reactive scope
+			local instOnlyComp = { _instance = hostFrame }
+			local childOfInstOnly = UI.new "Frame" { Parent = instOnlyComp }
+			sert.eq(childOfInstOnly.Parent, hostFrame)
+
+			local flushSig = UI.signal(0)
+			local flushCount = 0
+			local flushEff = UI.effect(function()
+				flushSig()
+				flushCount += 1
+			end)
+			flushEff:get()
+			flushSig(1)
+			sert.eq(flushCount, 1)
+			local tmpFlushFrame = UI.new "Frame" {}
+			sert.eq(flushCount, 2)
+			flushSig(2)
+			sert.eq(flushCount, 2)
+			UI.edit(tmpFlushFrame) {}
+			sert.eq(flushCount, 3)
+			flushEff:Destroy()
+			tmpFlushFrame:Destroy()
 		end)
+
+		test(
+			"onFirstDisplayed and notifyDisplayWatchers track visibility, ancestors, TabController, and Destroying",
+			function()
+				local world = sert.sim.new({ backing = true })
+				local server = world:server()
+				local client = server:client(1, "Player1")
+				local cliMounted = setupClientEnv(client)
+				local UI = cliMounted.env:require(cliMounted.Client.UI)
+
+				-- Case 1: Already displayed invokes buildFn immediately once
+				local visCalls = 0
+				local vis = UI.new "Frame" { Parent = UI.LayerDefault, Visible = true }
+				UI.onFirstDisplayed(vis, function()
+					visCalls += 1
+				end)
+				sert.eq(visCalls, 1)
+				vis.Visible = false
+				vis.Visible = true
+				sert.eq(visCalls, 1)
+				vis:Destroy()
+
+				-- Case 2: Initially hidden self fires once on Visible = true
+				local hidCalls = 0
+				local hid = UI.new "Frame" { Parent = UI.LayerDefault, Visible = false }
+				UI.onFirstDisplayed(hid, function()
+					hidCalls += 1
+				end)
+				sert.eq(hidCalls, 0)
+				hid.Visible = true
+				sert.eq(hidCalls, 1)
+				hid.Visible = false
+				hid.Visible = true
+				sert.eq(hidCalls, 1)
+				hid:Destroy()
+
+				-- Case 3: Hidden ancestor fires once when ancestor becomes visible
+				local ancCalls = 0
+				local anc = UI.new "Frame" { Parent = UI.LayerDefault, Visible = false }
+				local sub = UI.new "Frame" { Parent = anc, Visible = true }
+				UI.onFirstDisplayed(sub, function()
+					ancCalls += 1
+				end)
+				sert.eq(ancCalls, 0)
+				anc.Visible = true
+				sert.eq(ancCalls, 1)
+				anc.Visible = false
+				anc.Visible = true
+				sert.eq(ancCalls, 1)
+				anc:Destroy()
+
+				-- Case 4: Initially unparented frame re-watches new hidden ancestor when Parent changes
+				local orphanCalls = 0
+				local hiddenAnc = UI.new "Frame" { Parent = UI.LayerDefault, Visible = false }
+				local orphan = UI.new "Frame" { Visible = true }
+				UI.onFirstDisplayed(orphan, function()
+					orphanCalls += 1
+				end)
+				sert.eq(orphanCalls, 0)
+				orphan.Parent = hiddenAnc
+				sert.eq(orphanCalls, 0)
+				hiddenAnc.Visible = true
+				sert.eq(orphanCalls, 1)
+				hiddenAnc:Destroy()
+
+				-- Case 5: Detached TabController (GuiObject) blocks display until renamed & notifyDisplayWatchers() runs;
+				-- non-GuiObject Folder named TabController is considered displayed (tests top:IsA("GuiObject"))
+				local folderTab = cliMounted.env.Instance.new("Folder")
+				folderTab.Name = "TabController"
+				local folderChildCalls = 0
+				local folderChild = UI.new "Frame" { Parent = folderTab, Visible = true }
+				UI.onFirstDisplayed(folderChild, function()
+					folderChildCalls += 1
+				end)
+				sert.eq(folderChildCalls, 1)
+				folderTab:Destroy()
+
+				local tabCtrl = UI.new "Frame" { Name = "TabController", Visible = true }
+				local tabChildCalls = 0
+				local tabChild = UI.new "Frame" { Parent = tabCtrl, Visible = true }
+				UI.onFirstDisplayed(tabChild, function()
+					tabChildCalls += 1
+				end)
+				sert.eq(tabChildCalls, 0)
+				UI.notifyDisplayWatchers()
+				sert.eq(tabChildCalls, 0)
+				tabCtrl.Name = "VisibleRoot"
+				sert.eq(tabChildCalls, 0)
+				UI.notifyDisplayWatchers()
+				sert.eq(tabChildCalls, 1)
+				UI.notifyDisplayWatchers()
+				sert.eq(tabChildCalls, 1)
+				tabCtrl:Destroy()
+
+				-- Detached Frame ancestor (not named TabController) is displayed immediately
+				local detachedFrame = UI.new "Frame" { Name = "DetachedFrame", Visible = true }
+				local detachedChildCalls = 0
+				local detachedChild = UI.new "Frame" { Parent = detachedFrame, Visible = true }
+				UI.onFirstDisplayed(detachedChild, function()
+					detachedChildCalls += 1
+				end)
+				sert.eq(detachedChildCalls, 1)
+				detachedFrame:Destroy()
+
+				-- Case 6: Detached TabController parented to UI.LayerDefault triggers leaf AncestryChanged
+				local tabCtrl2 = UI.new "Frame" { Name = "TabController", Visible = true }
+				local mid = UI.new "Frame" { Parent = tabCtrl2, Visible = true }
+				local leafCalls = 0
+				local leaf = UI.new "Frame" { Parent = mid, Visible = true }
+				UI.onFirstDisplayed(leaf, function()
+					leafCalls += 1
+				end)
+				sert.eq(leafCalls, 0)
+				tabCtrl2.Parent = UI.LayerDefault
+				sert.eq(leafCalls, 1)
+				tabCtrl2:Destroy()
+
+				-- Case 7: Destroying disconnects watchers and clears displayWatchers
+				local deadCalls = 0
+				local dead = UI.new "Frame" { Parent = UI.LayerDefault, Visible = false }
+				UI.onFirstDisplayed(dead, function()
+					deadCalls += 1
+				end)
+				dead:Destroy()
+				dead.Visible = true
+				UI.notifyDisplayWatchers()
+				sert.eq(deadCalls, 0)
+			end
+		)
 	end)
 
 	describe("Part 1b · Console Top Bar", function()
@@ -1821,6 +2070,77 @@ describe("Client and UI · Slider & Window Regressions", function()
 		sert.eq(observers(UI.Theme.TweenOut), baseline)
 		offsetContainer:Destroy()
 	end)
+
+	test(
+		"Button honors AutomaticSize X/Y/XY, isolated Icon/Label properties, Size pixel math, and ripple end tweens",
+		function()
+			local world, env, UI = newClientEnvUI()
+			local origFontSize = UI.Theme.FontSize:peek()
+			local origPadding = UI.Theme.Padding:peek()
+			UI.Theme.FontSize(20)
+			UI.Theme.Padding(UDim.new(0, 6))
+
+			local btnNone = UI.new "Button" {
+				Parent = UI.LayerDefault,
+				Label = "None",
+				LabelProperties = { TextScaled = true },
+				Icon = "rbxassetid://1",
+				IconProperties = { ImageTransparency = 0.5 },
+			}
+			local btnPlain = UI.new "Button" {
+				Parent = UI.LayerDefault,
+				Label = "Plain",
+			}
+			sert.eq(btnNone._content.Label.TextScaled, true)
+			sert.eq(btnPlain._content.Label.TextScaled, false)
+			sert.eq(btnNone._content.IconFrame.Icon.ImageTransparency, 0.5)
+			sert.eq(btnPlain._content.IconFrame.Icon.ImageTransparency, 0)
+			sert.eq(btnNone._content.Size, UDim2.fromScale(1, 1))
+			sert.eq(btnNone._instance.Size, UDim2.new(1, 0, 0, 32))
+
+			local btnX = UI.new "Button" {
+				Parent = UI.LayerDefault,
+				AutomaticSize = Enum.AutomaticSize.X,
+				Label = "AutoX",
+			}
+			sert.eq(btnX._content.Size, UDim2.fromScale(0, 1))
+			sert.eq(btnX._instance.Size, UDim2.fromOffset(0, 32))
+
+			local btnY = UI.new "Button" {
+				Parent = UI.LayerDefault,
+				AutomaticSize = Enum.AutomaticSize.Y,
+				Label = "AutoY",
+			}
+			sert.eq(btnY._content.Size, UDim2.fromScale(1, 0))
+			sert.eq(btnY._instance.Size, UDim2.new(1, 0, 0, 32))
+
+			local btnXY = UI.new "Button" {
+				Parent = UI.LayerDefault,
+				AutomaticSize = Enum.AutomaticSize.XY,
+				Label = "AutoXY",
+			}
+			sert.eq(btnXY._content.Size, UDim2.fromScale(0, 0))
+			sert.eq(btnXY._instance.Size, UDim2.fromOffset(0, 32))
+
+			btnNone._instance.InputBegan:Fire(
+				makeInput(env, { UserInputType = Enum.UserInputType.MouseButton1, Position = Vector3.new(10, 10, 0) }),
+				false
+			)
+			btnNone._instance.InputEnded:Fire(
+				makeInput(env, { UserInputType = Enum.UserInputType.MouseButton1, Position = Vector3.new(10, 10, 0) })
+			)
+			world:run(0.3)
+			sert.eq(btnNone._instance.Ripple.BackgroundTransparency, 1)
+
+			UI.Theme.FontSize(origFontSize)
+			UI.Theme.Padding(origPadding)
+			btnNone._instance:Destroy()
+			btnPlain._instance:Destroy()
+			btnX._instance:Destroy()
+			btnY._instance:Destroy()
+			btnXY._instance:Destroy()
+		end
+	)
 end)
 
 do

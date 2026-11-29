@@ -496,7 +496,7 @@ local function withDefaultEnvOpts(opts: any?): any
 end
 
 function Harness.shared(): MountedEnv
-	local curMutant = (_G :: any).__SERT_MUTANT
+	local curMutant = sert.mutant()
 	if sharedEnv == nil or sharedMutant ~= curMutant then
 		sharedEnv = wrapEnv(sert.env.new({ strict = false, signalBehavior = "Immediate" }))
 		sharedMutant = curMutant
