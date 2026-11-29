@@ -30,22 +30,22 @@ Keep it current: after changing the public surface, a doc comment, or a guide, r
 - [`type LogType = Util.LogType`](src/init.luau#L30)
 - [`type Logger = Util.Logger`](src/init.luau#L31)
 - [`type Hook = "log" | "preCommand" | "postCommand"`](src/init.luau#L32)
-- [`type _K = typeof(_K)`](src/init.luau#L355)
-- [`MainModule.script: Instance`](src/init.luau#L41)
-- [`MainModule.IsClient: boolean`](src/init.luau#L42)
-- [`MainModule.IsServer: boolean`](src/init.luau#L43)
-- [`MainModule.IsStudio: boolean`](src/init.luau#L44)
-- [`MainModule.DEBUG: boolean`](src/init.luau#L46)
-- [`MainModule.VERSION: string`](src/init.luau#L47)
-- [`MainModule.Logger: Logger`](src/init.luau#L53)
-- [`MainModule.Server: Instance?`](src/init.luau#L75): [Server]
-- [`MainModule.Tools: Instance?`](src/init.luau#L76): [Server]
-- [`MainModule.ChatCommands`](src/init.luau#L77)
-- [`MainModule.client`](src/init.luau#L79)
-- [`MainModule.pinnedAnnouncement`](src/init.luau#L80)
-- [`MainModule.ready: boolean`](src/init.luau#L81)
-- [`MainModule.Notify`](src/init.luau#L82)
-- [`MainModule.cleanupCommands: {}`](src/init.luau#L84)
+- [`type _K = typeof(_K)`](src/init.luau#L370)
+- [`MainModule.script: Instance`](src/init.luau#L56)
+- [`MainModule.IsClient: boolean`](src/init.luau#L57)
+- [`MainModule.IsServer: boolean`](src/init.luau#L58)
+- [`MainModule.IsStudio: boolean`](src/init.luau#L59)
+- [`MainModule.DEBUG: boolean`](src/init.luau#L61)
+- [`MainModule.VERSION: string`](src/init.luau#L62)
+- [`MainModule.Logger: Logger`](src/init.luau#L68)
+- [`MainModule.Server: Instance?`](src/init.luau#L90): [Server]
+- [`MainModule.Tools: Instance`](src/init.luau#L91)
+- [`MainModule.ChatCommands`](src/init.luau#L92)
+- [`MainModule.client`](src/init.luau#L94)
+- [`MainModule.pinnedAnnouncement`](src/init.luau#L95)
+- [`MainModule.ready: boolean`](src/init.luau#L96)
+- [`MainModule.Notify`](src/init.luau#L97)
+- [`MainModule.cleanupCommands: {}`](src/init.luau#L99)
 - [`MainModule.Util: Util`](src/Shared/Util/init.luau): [Module]
 - [`MainModule.Data: Defaults`](src/Shared/Data/Defaults.luau): [Module]
 - [`MainModule.Hook: Hook`](src/Shared/Hook.luau): [Module]
@@ -59,13 +59,13 @@ Keep it current: after changing the public surface, a doc comment, or a guide, r
 - [`MainModule.Registry: Registry`](src/Shared/Registry.luau): [Module]
 - [`MainModule.VIP: VIP`](src/Shared/VIP/init.luau): [Module]
 - [`MainModule.Service: Service`](src/Shared/Util/Service.luau): [Module]
-- [`MainModule.getCommandPrefix(from: number?)`](src/init.luau#L116-L130)
-- [`MainModule.chatCommandAlias(alias: string): string`](src/init.luau#L133-L143)
-- [`MainModule.removeExcessLogs()`](src/init.luau#L145-L152)
-- [`MainModule.log(text: string, level: LogType, from: number?, filtered: boolean?, liveText: string?, global: boolean?): Log?`](src/init.luau#L203-L286): [Client]
-- [`MainModule.alert(to: number | Player, text: string, isError: boolean?)`](src/init.luau#L289-L305)
-- [`MainModule.features`](src/init.luau#L49-L51)
-- [`MainModule.features.platformIntegratedChat: boolean`](src/init.luau#L50): [Read Only]
+- [`MainModule.getCommandPrefix(from: number?)`](src/init.luau#L131-L145)
+- [`MainModule.chatCommandAlias(alias: string): string`](src/init.luau#L148-L158)
+- [`MainModule.removeExcessLogs()`](src/init.luau#L160-L167)
+- [`MainModule.log(text: string, level: LogType, from: number?, filtered: boolean?, liveText: string?, global: boolean?): Log?`](src/init.luau#L218-L301): [Client]
+- [`MainModule.alert(to: number | Player, text: string, isError: boolean?)`](src/init.luau#L304-L320)
+- [`MainModule.features`](src/init.luau#L64-L66)
+- [`MainModule.features.platformIntegratedChat: boolean`](src/init.luau#L65): [Read Only]
 
 ## MainModule.Auth
 
@@ -75,25 +75,26 @@ Keep it current: after changing the public surface, a doc comment, or a guide, r
 - [`Auth.banUsers(userIds: { number }, reason: string?, duration: number?, fromUserId: number?, forceBanAsync: boolean?): { number }`](src/Shared/Auth.luau#L94-L156): [Yields] Bans users and returns the ones banned; saved bans are kept unless the caller can use banasync
 - [`Auth.unbanUsers(userIds: { number }, fromUserId: number?, forceBanAsync: boolean?): { number }`](src/Shared/Auth.luau#L159-L198): [Yields] Unbans users and returns the ones unbanned; saved bans are kept unless the caller can use banasync
 - [`Auth.networkMember(userId: number | string)`](src/Shared/Auth.luau#L210-L225)
-- [`Auth.roleIdSort(a: Role, b: Role): boolean`](src/Shared/Auth.luau#L233-L238): Sorts roleIds by highest to lowest
-- [`Auth.roleIdSortAscending(a: Role, b: Role): boolean`](src/Shared/Auth.luau#L241-L246): Sorts roleIds by lowest to highest
-- [`Auth.userRoleAdd(userId: number, roleId: Role, persist: boolean?, unrestricted: boolean?): boolean`](src/Shared/Auth.luau#L249-L308): Adds a role to a user if they don't already have it
-- [`Auth.asyncRoleAdd(userId: number, roleId: Role, fromGroup: boolean?): boolean`](src/Shared/Auth.luau#L316-L326): Gives a user a role they own through a group, gamepass, asset or subscription, which userRoleRemove keeps
-- [`Auth.hasAsyncRole(userId: number, roleId: Role): boolean`](src/Shared/Auth.luau#L329-L332): Checks if a user owns a role through a group, gamepass, asset or subscription
-- [`Auth.userRoleRemove(userId: number, roleId: Role): boolean`](src/Shared/Auth.luau#L338-L378): Removes a role from a user if it exists.
-- [`Auth.userAsyncRoles(userId: number, bustCache: boolean?)`](src/Shared/Auth.luau#L463-L521): [Yields]
-- [`Auth.roleCanUseArgument(roleId: Role, argument: any): boolean`](src/Shared/Auth.luau#L526-L546): Checks if a role has access to a command argument
-- [`Auth.roleCanUseCommand(roleId: Role, command: any): boolean`](src/Shared/Auth.luau#L549-L597): Checks if a role has access to a command
-- [`Auth.hasArgument(userId: number, argument: any): boolean`](src/Shared/Auth.luau#L600-L620): Checks if a user has access to a command argument
-- [`Auth.hasCommand(userId: number, command: any): boolean | number`](src/Shared/Auth.luau#L623-L646): Checks if a user has access to a command, returns their rank if they do
-- [`Auth.hasPermission(userId: number, permission: string): boolean`](src/Shared/Auth.luau#L649-L675): Checks if a user has access to a permission
-- [`Auth.hasRole(userId: number, roleId: Role): boolean`](src/Shared/Auth.luau#L678-L691): Checks if a user has a role or higher rank
-- [`Auth.getRank(userId: number): (number, Role)`](src/Shared/Auth.luau#L694-L718): Checks the maximum role rank of the user
-- [`Auth.getRoleFromRank(rank: number): Role`](src/Shared/Auth.luau#L721-L732): Gets the closest role equal to or above a given rank
-- [`Auth.targetUserArgument(arg: any, userId: number, value: Player | number | string)`](src/Shared/Auth.luau#L801-L850): [Yields] Validates if a user can be targeted by a command argument based on permissions and rank limits
-- [`Auth.prefetchGroupEntryRanks()`](src/Shared/Auth.luau#L885-L892): Starts fetching the entry rank of every group in the group roles, so role checks don't stay closed on first use
-- [`Auth.isPublicRole(roleId: Role): boolean`](src/Shared/Auth.luau#L895-L926): Checks if a role is handed out freely: free admin, friends of the creator, or every member of a group
-- [`Auth.hasRestrictedRole(userId: number): boolean`](src/Shared/Auth.luau#L929-L953): Checks if a user has any developer roles; Roles not associated with any assets, gamepasses, subscriptions, and not handed out freely
+- [`Auth.resolveRoleId(roleId: any, quiet: boolean?): Role?`](src/Shared/Auth.luau#L243-L264): Resolves a role ID (including legacy/display-name aliases) to a defined role key, warning once per unknown key
+- [`Auth.roleIdSort(a: Role, b: Role): boolean`](src/Shared/Auth.luau#L267-L276): Sorts roleIds by highest to lowest
+- [`Auth.roleIdSortAscending(a: Role, b: Role): boolean`](src/Shared/Auth.luau#L279-L288): Sorts roleIds by lowest to highest
+- [`Auth.userRoleAdd(userId: number, roleId: Role, persist: boolean?, unrestricted: boolean?): boolean`](src/Shared/Auth.luau#L291-L352): Adds a role to a user if they don't already have it
+- [`Auth.asyncRoleAdd(userId: number, roleId: Role, fromGroup: boolean?): boolean`](src/Shared/Auth.luau#L360-L375): Gives a user a role they own through a group, gamepass, asset or subscription, which userRoleRemove keeps
+- [`Auth.hasAsyncRole(userId: number, roleId: Role): boolean`](src/Shared/Auth.luau#L378-L388): Checks if a user owns a role through a group, gamepass, asset or subscription
+- [`Auth.userRoleRemove(userId: number, roleId: Role): boolean`](src/Shared/Auth.luau#L394-L440): Removes a role from a user if it exists.
+- [`Auth.userAsyncRoles(userId: number, bustCache: boolean?)`](src/Shared/Auth.luau#L531-L589): [Yields]
+- [`Auth.roleCanUseArgument(roleId: Role, argument: any): boolean`](src/Shared/Auth.luau#L594-L615): Checks if a role has access to a command argument
+- [`Auth.roleCanUseCommand(roleId: Role, command: any): boolean`](src/Shared/Auth.luau#L618-L667): Checks if a role has access to a command
+- [`Auth.hasArgument(userId: number, argument: any): boolean`](src/Shared/Auth.luau#L670-L690): Checks if a user has access to a command argument
+- [`Auth.hasCommand(userId: number, command: any): boolean | number`](src/Shared/Auth.luau#L693-L724): Checks if a user has access to a command, returns their rank if they do
+- [`Auth.hasPermission(userId: number, permission: string): boolean`](src/Shared/Auth.luau#L727-L755): Checks if a user has access to a permission
+- [`Auth.hasRole(userId: number, roleId: Role): boolean`](src/Shared/Auth.luau#L758-L772): Checks if a user has a role or higher rank
+- [`Auth.getRank(userId: number): (number, Role)`](src/Shared/Auth.luau#L775-L801): Checks the maximum role rank of the user
+- [`Auth.getRoleFromRank(rank: number): Role`](src/Shared/Auth.luau#L804-L815): Gets the closest role equal to or above a given rank
+- [`Auth.targetUserArgument(arg: any, userId: number, value: Player | number | string)`](src/Shared/Auth.luau#L886-L935): [Yields] Validates if a user can be targeted by a command argument based on permissions and rank limits
+- [`Auth.prefetchGroupEntryRanks()`](src/Shared/Auth.luau#L970-L977): Starts fetching the entry rank of every group in the group roles, so role checks don't stay closed on first use
+- [`Auth.isPublicRole(roleId: Role): boolean`](src/Shared/Auth.luau#L980-L1023): Checks if a role is handed out freely: free admin, friends of the creator, or every member of a group
+- [`Auth.hasRestrictedRole(userId: number): boolean`](src/Shared/Auth.luau#L1026-L1054): Checks if a user has any developer roles; Roles not associated with any assets, gamepasses, subscriptions, and not handed out freely
 
 ## MainModule.Chat
 
@@ -147,15 +148,15 @@ Keep it current: after changing the public surface, a doc comment, or a guide, r
 - [`Defaults.defaultSettings: {}`](src/Shared/Data/Defaults.luau#L179)
 - [`Defaults.savedSettings: Dict`](src/Shared/Data/Defaults.luau#L180)
 - [`Defaults.settingsModuleData`](src/Shared/Data/Defaults.luau#L181)
-- [`Defaults.Store`](src/Shared/Data/Defaults.luau#L242)
+- [`Defaults.Store`](src/Shared/Data/Defaults.luau#L243)
 - [`Defaults.ensureLogsLoaded()`](src/Shared/Data/Defaults.luau#L71)
 - [`Defaults.ensureServersLoaded(_silent: boolean?)`](src/Shared/Data/Defaults.luau#L72)
 - [`Defaults.subscribeTopic(_topic: string, _callback: (any) -> ()): any`](src/Shared/Data/Defaults.luau#L73-L75)
 - [`Defaults.publishTopic(_topic: string, _data: any?): boolean`](src/Shared/Data/Defaults.luau#L76-L78)
-- [`Defaults.filterRemove(source: Dict): Dict`](src/Shared/Data/Defaults.luau#L215-L224)
-- [`Defaults.queueLogSave(stored: any, isGlobal: boolean?)`](src/Shared/Data/Defaults.luau#L226-L231)
-- [`Defaults.mergeRemove(to: Dict, from: Dict): Dict`](src/Shared/Data/Defaults.luau#L233-L238)
-- [`Defaults.syncThemeDefaults()`](src/Shared/Data/Defaults.luau#L246-L260)
+- [`Defaults.filterRemove(source: Dict): Dict`](src/Shared/Data/Defaults.luau#L216-L225)
+- [`Defaults.queueLogSave(stored: any, isGlobal: boolean?)`](src/Shared/Data/Defaults.luau#L227-L232)
+- [`Defaults.mergeRemove(to: Dict, from: Dict): Dict`](src/Shared/Data/Defaults.luau#L234-L239)
+- [`Defaults.syncThemeDefaults()`](src/Shared/Data/Defaults.luau#L247-L261)
 - [`Defaults.Schema`](src/Shared/Data/Defaults.luau#L54)
 - [`Defaults.Schema.log: Schema`](src/Shared/Data/Defaults.luau#L16-L22)
 - [`Defaults.Schema.logs: Schema`](src/Shared/Data/Defaults.luau#L24)
@@ -239,30 +240,31 @@ Keep it current: after changing the public surface, a doc comment, or a guide, r
 - [`Defaults.defaultRoles.creator`](src/Shared/Data/Defaults.luau#L165-L171)
 - [`Defaults.defaultRoles.creator.name: string`](src/Shared/Data/Defaults.luau#L168)
 - [`Defaults.defaultRoles.creator.color: string`](src/Shared/Data/Defaults.luau#L169)
-- [`Defaults.settings`](src/Shared/Data/Defaults.luau#L182-L212)
+- [`Defaults.settings`](src/Shared/Data/Defaults.luau#L182-L213)
 - [`Defaults.settings.announcement: boolean`](src/Shared/Data/Defaults.luau#L183)
-- [`Defaults.settings.useSavedSettings: boolean`](src/Shared/Data/Defaults.luau#L184)
-- [`Defaults.settings.prefix: { string }`](src/Shared/Data/Defaults.luau#L186)
-- [`Defaults.settings.splitKey: string`](src/Shared/Data/Defaults.luau#L187)
-- [`Defaults.settings.commandBarRank: number`](src/Shared/Data/Defaults.luau#L189)
-- [`Defaults.settings.dashboardRank: number`](src/Shared/Data/Defaults.luau#L190)
-- [`Defaults.settings.commandsButtonRank: number`](src/Shared/Data/Defaults.luau#L191)
-- [`Defaults.settings.dashboardButtonRank: number`](src/Shared/Data/Defaults.luau#L192)
-- [`Defaults.settings.joinNotificationRank: number`](src/Shared/Data/Defaults.luau#L193)
-- [`Defaults.settings.welcomeBadgeId: number`](src/Shared/Data/Defaults.luau#L195)
-- [`Defaults.settings.addToCharts: boolean`](src/Shared/Data/Defaults.luau#L197)
-- [`Defaults.settings.vip: boolean`](src/Shared/Data/Defaults.luau#L198)
-- [`Defaults.settings.chatCommands: boolean`](src/Shared/Data/Defaults.luau#L200)
-- [`Defaults.settings.chatCommandsNotification: boolean`](src/Shared/Data/Defaults.luau#L201)
-- [`Defaults.settings.commandRequests: boolean`](src/Shared/Data/Defaults.luau#L202)
-- [`Defaults.settings.onlyShowUsableCommands: boolean`](src/Shared/Data/Defaults.luau#L203)
-- [`Defaults.settings.getKohlsAdminPopup: boolean`](src/Shared/Data/Defaults.luau#L204)
-- [`Defaults.settings.wrongPrefixWarning: boolean`](src/Shared/Data/Defaults.luau#L205)
-- [`Defaults.settings.saveLogs: boolean`](src/Shared/Data/Defaults.luau#L206)
-- [`Defaults.settings.saveChatLogs: boolean`](src/Shared/Data/Defaults.luau#L207)
-- [`Defaults.settings.saveLogsForAllRoles: boolean`](src/Shared/Data/Defaults.luau#L208)
-- [`Defaults.settings.theme: string`](src/Shared/Data/Defaults.luau#L210)
-- [`Defaults.settings.changeThemeAuthority: string`](src/Shared/Data/Defaults.luau#L211)
+- [`Defaults.settings.freeAdmin: {}`](src/Shared/Data/Defaults.luau#L184)
+- [`Defaults.settings.useSavedSettings: boolean`](src/Shared/Data/Defaults.luau#L185)
+- [`Defaults.settings.prefix: { string }`](src/Shared/Data/Defaults.luau#L187)
+- [`Defaults.settings.splitKey: string`](src/Shared/Data/Defaults.luau#L188)
+- [`Defaults.settings.commandBarRank: number`](src/Shared/Data/Defaults.luau#L190)
+- [`Defaults.settings.dashboardRank: number`](src/Shared/Data/Defaults.luau#L191)
+- [`Defaults.settings.commandsButtonRank: number`](src/Shared/Data/Defaults.luau#L192)
+- [`Defaults.settings.dashboardButtonRank: number`](src/Shared/Data/Defaults.luau#L193)
+- [`Defaults.settings.joinNotificationRank: number`](src/Shared/Data/Defaults.luau#L194)
+- [`Defaults.settings.welcomeBadgeId: number`](src/Shared/Data/Defaults.luau#L196)
+- [`Defaults.settings.addToCharts: boolean`](src/Shared/Data/Defaults.luau#L198)
+- [`Defaults.settings.vip: boolean`](src/Shared/Data/Defaults.luau#L199)
+- [`Defaults.settings.chatCommands: boolean`](src/Shared/Data/Defaults.luau#L201)
+- [`Defaults.settings.chatCommandsNotification: boolean`](src/Shared/Data/Defaults.luau#L202)
+- [`Defaults.settings.commandRequests: boolean`](src/Shared/Data/Defaults.luau#L203)
+- [`Defaults.settings.onlyShowUsableCommands: boolean`](src/Shared/Data/Defaults.luau#L204)
+- [`Defaults.settings.getKohlsAdminPopup: boolean`](src/Shared/Data/Defaults.luau#L205)
+- [`Defaults.settings.wrongPrefixWarning: boolean`](src/Shared/Data/Defaults.luau#L206)
+- [`Defaults.settings.saveLogs: boolean`](src/Shared/Data/Defaults.luau#L207)
+- [`Defaults.settings.saveChatLogs: boolean`](src/Shared/Data/Defaults.luau#L208)
+- [`Defaults.settings.saveLogsForAllRoles: boolean`](src/Shared/Data/Defaults.luau#L209)
+- [`Defaults.settings.theme: string`](src/Shared/Data/Defaults.luau#L211)
+- [`Defaults.settings.changeThemeAuthority: string`](src/Shared/Data/Defaults.luau#L212)
 
 ## MainModule.Flux
 
