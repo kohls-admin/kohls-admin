@@ -1711,6 +1711,94 @@ describe("Auth · Stateful RBAC & Ban Model", function()
 
 		server:shutdown()
 	end)
+
+	test(
+		"Auth.resolveRoleId aliases legacy/display names, prefers custom keys, warns once on unknown roles, and keeps checks nil-safe",
+		function()
+			local h = Harness.newEnv({ isStudio = false })
+			local warnings: { string } = {}
+			local origWarn = h.env.globals.warn
+			h.env.globals.warn = function(...: any)
+				table.insert(warnings, table.concat({ ... }, " "))
+			end
+			local Data = h:requireData()
+			local Auth = h:requireAuth()
+			local Registry = h:requireRegistry()
+
+			Registry.registerCommand({
+				Auth = Auth,
+				Data = Data,
+				Registry = Registry,
+				Util = h:requireUtil(),
+			}, {
+				name = "modcheck",
+				group = "moderation",
+				args = {},
+				run = function() end,
+			})
+
+			-- Legacy / display-name and case-insensitive aliases resolve to canonical default role keys
+			sert.eq(Auth.resolveRoleId("moderator"), "mod")
+			sert.eq(Auth.resolveRoleId("Moderator"), "mod")
+			sert.eq(Auth.resolveRoleId("Mod"), "mod")
+			sert.eq(Auth.resolveRoleId("administrator"), "admin")
+			sert.eq(Auth.resolveRoleId("owner"), "creator")
+			sert.eq(Auth.resolveRoleId("default"), "everyone")
+			sert.eq(Auth.resolveRoleId("player"), "everyone")
+
+			-- userRoleAdd / asyncRoleAdd / userRoleRemove normalize aliases to canonical keys
+			sert.eq(Auth.userRoleAdd(410, "moderator", false), true)
+			sert.eq(Data.members["410"].roles, { "mod" })
+			sert.eq(Auth.hasRole(410, "moderator"), true)
+			sert.eq(Auth.hasCommand(410, "modcheck"), Data.roles.mod._rank)
+			sert.eq(Auth.userRoleRemove(410, "moderator"), true)
+			sert.eq(Data.members["410"], nil)
+
+			sert.eq(Auth.asyncRoleAdd(411, "administrator", true), true)
+			sert.eq(Data.members["411"].roles, { "admin" })
+			sert.eq(Auth.hasAsyncRole(411, "admin"), true)
+			sert.eq(Auth.hasAsyncRole(411, "administrator"), true)
+
+			-- Unknown role IDs are rejected cleanly and warn only once per unknown key
+			table.clear(warnings)
+			sert.eq(Auth.userRoleAdd(412, "ghost_role_404"), false)
+			sert.eq(Auth.asyncRoleAdd(412, "ghost_role_404"), false)
+			sert.eq(Auth.roleCanUseCommand("ghost_role_404", "modcheck"), false)
+			sert.eq(Auth.roleCanUseArgument("ghost_role_404", {}), false)
+			sert.eq(Data.members["412"], nil)
+			sert.eq(#warnings, 1)
+			sert.eq(string.find(warnings[1], 'undefined role "ghost_role_404"', 1, true) ~= nil, true)
+			h.env.globals.warn = origWarn
+
+			-- Direct member/freeAdmin mutations with alias or unknown roles remain nil-safe
+			Data.members["413"] = { name = "DirectAlias", roles = { "moderator", "ghost_role_404" }, persist = {} }
+			sert.eq(Auth.getRank(413), Data.roles.mod._rank)
+			sert.eq(Auth.hasCommand(413, "modcheck"), Data.roles.mod._rank)
+			sert.eq(Auth.hasPermission(413, "serverlogs"), true)
+			sert.eq(Auth.hasRestrictedRole(413), true)
+
+			Data.settings.freeAdmin = { "moderator", "ghost_role_404" }
+			sert.eq(Auth.getRank(414), Data.roles.mod._rank)
+			sert.eq(Auth.hasCommand(414, "modcheck"), Data.roles.mod._rank)
+			sert.eq(Auth.isPublicRole("mod"), true)
+			sert.eq(Auth.isPublicRole("moderator"), true)
+			Data.settings.freeAdmin = {}
+
+			-- An explicit custom role keyed "moderator" takes precedence over the "mod" alias
+			Data.roles.moderator = {
+				_key = "moderator",
+				_rank = 5,
+				name = "Custom Moderator",
+				color = "#123456",
+				groups = { "moderation" },
+				permissions = { serverlogs = true },
+			}
+			sert.eq(Auth.resolveRoleId("moderator"), "moderator")
+			sert.eq(Auth.userRoleAdd(415, "moderator"), true)
+			sert.eq(Data.members["415"].roles, { "moderator" })
+			sert.eq(Auth.getRank(415), 5)
+		end
+	)
 end)
 
 do

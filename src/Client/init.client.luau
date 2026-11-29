@@ -359,7 +359,8 @@ _K.Remote.Init:Once(function(bans, logs, members, roles, reservedServers, server
 		then _K.Data.savedSettings
 		else _K.Data.defaultSettings
 
-	_K.client.playerPrefix(_K.Data.settings.prefix[1])
+	local initialPrefix = if type(_K.Data.settings.prefix) == "table" then _K.Data.settings.prefix[1] else nil
+	_K.client.playerPrefix(initialPrefix or ";")
 
 	for key, value in _K.Data.settings do
 		if key == "useSavedSettings" then
@@ -415,20 +416,25 @@ _K.Remote.Init:Once(function(bans, logs, members, roles, reservedServers, server
 	function _K.client.rolesNotification()
 		local member = _K.Data.members[tostring(_K.LocalPlayer.UserId)]
 		local roleStrings = {}
+		local seenRoles: { [string]: true } = {}
 		if member and member.roles then
 			for _, roleId in member.roles do
-				local role = _K.Data.roles[roleId]
-				if role then
+				local resolved = _K.Auth.resolveRoleId(roleId, true)
+				local role = resolved and _K.Data.roles[resolved]
+				if role and resolved and not seenRoles[resolved] then
+					seenRoles[resolved] = true
 					table.insert(roleStrings, `<font color="{role.color}">{role.name}</font>`)
 				end
 			end
 		end
 		for _, roleId in _K.Data.settings.freeAdmin or {} do
-			if member and member.roles and table.find(member.roles, roleId) then
+			local resolved = _K.Auth.resolveRoleId(roleId, true)
+			if not resolved or seenRoles[resolved] then
 				continue
 			end
-			local role = _K.Data.roles[roleId]
+			local role = _K.Data.roles[resolved]
 			if role then
+				seenRoles[resolved] = true
 				table.insert(roleStrings, `<font color="{role.color}">{role.name}</font>`)
 			end
 		end

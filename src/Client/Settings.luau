@@ -361,9 +361,10 @@ function Settings.new(_K)
 						UI.new "Select" {
 							Value = function()
 								local freeAdmin = _K.client.settings.freeAdmin and _K.client.settings.freeAdmin()
-								return if type(freeAdmin) == "table" and freeAdmin[1]
-									then _K.Data.roles[freeAdmin[1]]
-									else disabledRankChoice
+								local resolved = if type(freeAdmin) == "table" and freeAdmin[1]
+									then _K.Auth.resolveRoleId(freeAdmin[1], true)
+									else nil
+								return (resolved and _K.Data.roles[resolved]) or disabledRankChoice
 							end,
 							Choices = rankChoices,
 							[UI.Hook] = {
@@ -379,9 +380,10 @@ function Settings.new(_K)
 
 									local freeAdmin = _K.client.settings.freeAdmin
 										and _K.client.settings.freeAdmin:peek()
-									local current = if type(freeAdmin) == "table" and freeAdmin[1]
-										then _K.Data.roles[freeAdmin[1]]
-										else disabledRankChoice
+									local resolved = if type(freeAdmin) == "table" and freeAdmin[1]
+										then _K.Auth.resolveRoleId(freeAdmin[1], true)
+										else nil
+									local current = (resolved and _K.Data.roles[resolved]) or disabledRankChoice
 
 									if roleId == current._key then
 										return

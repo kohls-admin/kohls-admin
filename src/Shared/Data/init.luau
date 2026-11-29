@@ -330,12 +330,13 @@ local SYNC = {
 			local rawPersist = if data[2] ~= nil then data[2] else data.persist
 			data.name, data[1], data[2] = if data[1] ~= nil then data[1] else data.name, nil, nil
 
-			-- filter out invalid roleIds
+			-- filter and resolve legacy/alias roleIds
 			local persist = {}
 			if type(rawPersist) == "table" then
 				for _, roleId in rawPersist do
-					if Data.roles[roleId] then
-						table.insert(persist, roleId)
+					local resolved = Auth.resolveRoleId(roleId)
+					if resolved and resolved ~= "everyone" and not table.find(persist, resolved) then
+						table.insert(persist, resolved)
 					end
 				end
 			end
@@ -447,12 +448,32 @@ local SYNC = {
 
 		Migrate.Settings(changes)
 
-		if changes.prefix then
+		if changes.prefix ~= nil then
 			local prefixes = if type(changes.prefix) == "table"
 				then table.clone(changes.prefix)
-				else { tostring(changes.prefix) }
+				elseif type(changes.prefix) == "string" and changes.prefix ~= "" then { changes.prefix }
+				else {}
+			if #prefixes == 0 then
+				local defaultPrefix = (Data.defaultSettings :: any).prefix
+				prefixes = table.clone(
+					if type(defaultPrefix) == "table" and #defaultPrefix > 0 then defaultPrefix else { ";" }
+				)
+			end
 			state.prefix = prefixes
 			changes.prefix = state.prefix
+		end
+
+		if changes.freeAdmin ~= nil then
+			local resolvedFreeAdmin = {}
+			if type(changes.freeAdmin) == "table" then
+				for _, roleId in changes.freeAdmin do
+					local resolved = Auth.resolveRoleId(roleId)
+					if resolved and resolved ~= "everyone" and not table.find(resolvedFreeAdmin, resolved) then
+						table.insert(resolvedFreeAdmin, resolved)
+					end
+				end
+			end
+			changes.freeAdmin = resolvedFreeAdmin
 		end
 
 		Util.Table.merge(state, changes)

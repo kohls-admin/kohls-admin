@@ -229,9 +229,47 @@ local function updateMemberName(member, userId)
 	Auth.networkMember(userId)
 end
 
+local ROLE_ALIASES: { [string]: string } = {
+	default = "everyone",
+	player = "everyone",
+	moderator = "mod",
+	administrator = "admin",
+	owner = "creator",
+	gamecreator = "creator",
+}
+local warnedUndefinedRoles: { [string]: true } = {}
+
+--- Resolves a role ID (including legacy/display-name aliases) to a defined role key, warning once per unknown key
+function Auth.resolveRoleId(roleId: any, quiet: boolean?): Role?
+	if type(roleId) ~= "string" then
+		return nil
+	end
+	local roles = Data.roles or Data.defaultRoles
+	if roles[roleId] then
+		return roleId
+	end
+	local lower = string.lower(roleId)
+	if roles[lower] then
+		return lower
+	end
+	local alias = ROLE_ALIASES[lower]
+	if alias and roles[alias] then
+		return alias
+	end
+	if not quiet and not warnedUndefinedRoles[roleId] then
+		warnedUndefinedRoles[roleId] = true
+		warn(`undefined role "{roleId}"`)
+	end
+	return nil
+end
+
 --- Sorts roleIds by highest to lowest
 function Auth.roleIdSort(a: Role, b: Role): boolean
-	local roleA, roleB = Data.roles[a], Data.roles[b]
+	local roles = Data.roles or Data.defaultRoles
+	local resolvedA = Auth.resolveRoleId(a, true)
+	local resolvedB = Auth.resolveRoleId(b, true)
+	local roleA = if resolvedA then roles[resolvedA] else nil
+	local roleB = if resolvedB then roles[resolvedB] else nil
 	local rankA = if roleA then roleA._rank else 0
 	local rankB = if roleB then roleB._rank else 0
 	return rankA > rankB
@@ -239,7 +277,11 @@ end
 
 --- Sorts roleIds by lowest to highest
 function Auth.roleIdSortAscending(a: Role, b: Role): boolean
-	local roleA, roleB = Data.roles[a], Data.roles[b]
+	local roles = Data.roles or Data.defaultRoles
+	local resolvedA = Auth.resolveRoleId(a, true)
+	local resolvedB = Auth.resolveRoleId(b, true)
+	local roleA = if resolvedA then roles[resolvedA] else nil
+	local roleB = if resolvedB then roles[resolvedB] else nil
 	local rankA = if roleA then roleA._rank else 0
 	local rankB = if roleB then roleB._rank else 0
 	return rankA < rankB
@@ -247,9 +289,11 @@ end
 
 --- Adds a role to a user if they don't already have it
 function Auth.userRoleAdd(userId: number, roleId: Role, persist: boolean?, unrestricted: boolean?): boolean
-	if roleId == "everyone" then
+	local resolved = Auth.resolveRoleId(roleId)
+	if not resolved or resolved == "everyone" then
 		return false
 	end
+	roleId = resolved
 
 	local key = tostring(userId)
 	local member = Data.members[key]
@@ -314,6 +358,11 @@ local ownedAsyncRoles: { [number]: { [Role]: true } } = {}
 
 --- Gives a user a role they own through a group, gamepass, asset or subscription, which userRoleRemove keeps
 function Auth.asyncRoleAdd(userId: number, roleId: Role, fromGroup: boolean?): boolean
+	local resolved = Auth.resolveRoleId(roleId)
+	if not resolved or resolved == "everyone" then
+		return false
+	end
+	roleId = resolved
 	local roles = asyncRoles[userId] or {}
 	asyncRoles[userId] = roles
 	roles[roleId] = true
@@ -328,7 +377,14 @@ end
 --- Checks if a user owns a role through a group, gamepass, asset or subscription
 function Auth.hasAsyncRole(userId: number, roleId: Role): boolean
 	local roles = asyncRoles[tonumber(userId) :: number]
-	return roles ~= nil and roles[roleId] == true
+	if not roles then
+		return false
+	end
+	if roles[roleId] == true then
+		return true
+	end
+	local resolved = Auth.resolveRoleId(roleId, true)
+	return resolved ~= nil and roles[resolved] == true
 end
 
 --[=[
@@ -342,6 +398,12 @@ function Auth.userRoleRemove(userId: number, roleId: Role): boolean
 	local persistent = false
 
 	if member then
+		if not table.find(member.roles, roleId) and not table.find(member.persist, roleId) then
+			local resolved = Auth.resolveRoleId(roleId, true)
+			if resolved then
+				roleId = resolved
+			end
+		end
 		local index = table.find(member.roles, roleId)
 		if index and not Auth.hasAsyncRole(userId, roleId) then
 			table.remove(member.roles, index)
@@ -433,7 +495,13 @@ local function giveGroupRoles(userId: number, attempts: number?): string?
 	if not ok then
 		return result :: string
 	end
-	local current: { [Role]: true } = Util.Table.toHashMap(result :: { Role })
+	local current: { [Role]: true } = {}
+	for _, roleId in result :: { Role } do
+		local resolved = Auth.resolveRoleId(roleId)
+		if resolved and resolved ~= "everyone" then
+			current[resolved] = true
+		end
+	end
 	local previous = groupAsyncRoles[userId]
 	groupAsyncRoles[userId] = current
 	if previous then
@@ -451,7 +519,7 @@ local function giveGroupRoles(userId: number, attempts: number?): string?
 			end
 		end
 	end
-	for _, roleId in result :: { Role } do
+	for roleId in current do
 		Auth.asyncRoleAdd(userId, roleId, true)
 	end
 	return nil
@@ -524,19 +592,20 @@ end
 
 --- Checks if a role has access to a command argument
 function Auth.roleCanUseArgument(roleId: Role, argument: any): boolean
-	local role = Data.roles[roleId]
+	local resolved = Auth.resolveRoleId(roleId)
+	local role = resolved and Data.roles[resolved]
 	if not role then
-		warn(`undefined role "{roleId}"`)
 		return false
 	end
 
-	if role.permissions.admin then
+	if role.permissions and role.permissions.admin then
 		return true
 	end
 
 	if argument.permissions then
+		local perms = role.permissions or {}
 		for permission, value in argument.permissions do
-			if role.permissions[permission] ~= value then
+			if perms[permission] ~= value then
 				return false
 			end
 		end
@@ -547,9 +616,9 @@ end
 
 --- Checks if a role has access to a command
 function Auth.roleCanUseCommand(roleId: Role, command: any): boolean
-	local role = Data.roles[roleId]
+	local resolved = Auth.resolveRoleId(roleId)
+	local role = resolved and Data.roles[resolved]
 	if not role then
-		warn(`undefined role "{roleId}"`)
 		return false
 	end
 
@@ -582,8 +651,9 @@ function Auth.roleCanUseCommand(roleId: Role, command: any): boolean
 	end
 
 	if command.permissions then
+		local perms = role.permissions or {}
 		for permission, value in command.permissions do
-			if role.permissions[permission] ~= value then
+			if perms[permission] ~= value then
 				return false
 			end
 		end
@@ -628,14 +698,22 @@ function Auth.hasCommand(userId: number, command: any): boolean | number
 	if member then
 		for _, roleId in member.roles do
 			if Auth.roleCanUseCommand(roleId, command) then
-				return Data.roles[roleId]._rank
+				local resolved = Auth.resolveRoleId(roleId, true)
+				local role = resolved and Data.roles[resolved]
+				if role then
+					return role._rank
+				end
 			end
 		end
 	end
 	if Data.settings.freeAdmin then
 		for _, roleId in Data.settings.freeAdmin do
 			if Auth.roleCanUseCommand(roleId, command) then
-				return Data.roles[roleId]._rank
+				local resolved = Auth.resolveRoleId(roleId, true)
+				local role = resolved and Data.roles[resolved]
+				if role then
+					return role._rank
+				end
 			end
 		end
 	end
@@ -657,16 +735,18 @@ function Auth.hasPermission(userId: number, permission: string): boolean
 	local member = Data.members[tostring(userId)]
 	if member then
 		for _, roleId in member.roles do
-			local role = Data.roles[roleId]
-			if role and (role.permissions.admin or role.permissions[permission]) then
+			local resolved = Auth.resolveRoleId(roleId, true)
+			local role = resolved and Data.roles[resolved]
+			if role and role.permissions and (role.permissions.admin or role.permissions[permission]) then
 				return true
 			end
 		end
 	end
 	if Data.settings.freeAdmin then
 		for _, roleId in Data.settings.freeAdmin do
-			local role = Data.roles[roleId]
-			if role and (role.permissions.admin or role.permissions[permission]) then
+			local resolved = Auth.resolveRoleId(roleId, true)
+			local role = resolved and Data.roles[resolved]
+			if role and role.permissions and (role.permissions.admin or role.permissions[permission]) then
 				return true
 			end
 		end
@@ -679,12 +759,13 @@ function Auth.hasRole(userId: number, roleId: Role): boolean
 	if userId == Data.creatorId then
 		return true
 	end
-	local role = type(roleId) == "string" and Data.roles[roleId]
+	local resolved = Auth.resolveRoleId(roleId, true)
+	local role = resolved and Data.roles[resolved]
 	if not role then
 		return false
 	end
 	local member = Data.members[tostring(userId)]
-	if member and member.roles and table.find(member.roles, roleId) then
+	if member and member.roles and (table.find(member.roles, resolved) or table.find(member.roles, roleId)) then
 		return true
 	end
 	return Auth.getRank(userId) > role._rank
@@ -699,7 +780,8 @@ function Auth.getRank(userId: number): (number, Role)
 	local rank, role = 0, Data.roles.everyone
 	if member then
 		for _, roleId in member.roles do
-			local data = Data.roles[roleId]
+			local resolved = Auth.resolveRoleId(roleId, true)
+			local data = resolved and Data.roles[resolved]
 			if data and data._rank > rank then
 				rank, role = data._rank, data
 			end
@@ -707,7 +789,8 @@ function Auth.getRank(userId: number): (number, Role)
 	end
 	if Data.settings.freeAdmin then
 		for _, roleId in Data.settings.freeAdmin do
-			local data = Data.roles[roleId]
+			local resolved = Auth.resolveRoleId(roleId, true)
+			local data = resolved and Data.roles[resolved]
 			if data and data._rank > rank then
 				rank, role = data._rank, data
 			end
@@ -753,7 +836,8 @@ local function lookupOfflineRank(userId: number): number?
 
 	local offlineRank = 0
 	for _, roleId in roleIds do
-		local role = Data.roles[roleId]
+		local resolved = Auth.resolveRoleId(roleId, true)
+		local role = resolved and Data.roles[resolved]
 		if role and role._rank > offlineRank then
 			offlineRank = role._rank
 		end
@@ -767,7 +851,8 @@ local function getOfflineRank(userId: number, rank: number, from: number): numbe
 	for _, source in { Data.async.asset, Data.async.subscription } do
 		for _, roleIds in source do
 			for _, roleId in roleIds do
-				local role = Data.roles[roleId]
+				local resolved = Auth.resolveRoleId(roleId, true)
+				local role = resolved and Data.roles[resolved]
 				if role and role._rank >= rank then
 					return nil
 				end
@@ -893,11 +978,18 @@ end
 
 --- Checks if a role is handed out freely: free admin, friends of the creator, or every member of a group
 function Auth.isPublicRole(roleId: Role): boolean
-	if Data.settings.freeAdmin and table.find(Data.settings.freeAdmin, roleId) then
-		return true
+	local resolved = Auth.resolveRoleId(roleId, true) or roleId
+	if Data.settings.freeAdmin then
+		for _, freeRole in Data.settings.freeAdmin do
+			if (Auth.resolveRoleId(freeRole, true) or freeRole) == resolved then
+				return true
+			end
+		end
 	end
-	if table.find(Data.friendRoles, roleId) then
-		return true
+	for _, friendRole in Data.friendRoles do
+		if (Auth.resolveRoleId(friendRole, true) or friendRole) == resolved then
+			return true
+		end
 	end
 	for groupId, rules in Data.async.group do
 		local id = tonumber(groupId)
@@ -905,12 +997,17 @@ function Auth.isPublicRole(roleId: Role): boolean
 			continue
 		end
 		for _, rule in if type(rules.roles) == "table" then { rules } else rules do
-			if
-				type(rule) ~= "table"
-				or type(rule.rank) ~= "number"
-				or type(rule.roles) ~= "table"
-				or not table.find(rule.roles, roleId)
-			then
+			if type(rule) ~= "table" or type(rule.rank) ~= "number" or type(rule.roles) ~= "table" then
+				continue
+			end
+			local matchesRole = false
+			for _, ruleRole in rule.roles do
+				if (Auth.resolveRoleId(ruleRole, true) or ruleRole) == resolved then
+					matchesRole = true
+					break
+				end
+			end
+			if not matchesRole then
 				continue
 			end
 			local entry = getGroupEntryRank(id)
@@ -933,17 +1030,21 @@ function Auth.hasRestrictedRole(userId: number): boolean
 	local member = Data.members[tostring(userId)]
 	if member and member.roles then
 		for _, roleId in member.roles do
-			if member.unrestricted and member.unrestricted[roleId] then
+			local resolved = Auth.resolveRoleId(roleId, true)
+			if not resolved then
 				continue
 			end
-			local role = Data.roles[roleId]
+			if member.unrestricted and (member.unrestricted[roleId] or member.unrestricted[resolved]) then
+				continue
+			end
+			local role = Data.roles[resolved]
 			if
 				role
-				and (roleId ~= "vip" or not Data.settings.vip)
+				and (resolved ~= "vip" or not Data.settings.vip)
 				and (type(role.assets) ~= "table" or not next(role.assets))
 				and (type(role.gamepasses) ~= "table" or not next(role.gamepasses))
 				and (type(role.subscriptions) ~= "table" or not next(role.subscriptions))
-				and not Auth.isPublicRole(roleId)
+				and not Auth.isPublicRole(resolved)
 			then
 				return true
 			end

@@ -26,6 +26,18 @@ local MIGRATE = {
 }
 
 return function(settings)
+	if type(settings.gamePassRoles) == "table" then
+		if type(settings.gamepassRoles) == "table" then
+			for id, roles in settings.gamePassRoles do
+				if settings.gamepassRoles[id] == nil then
+					settings.gamepassRoles[id] = roles
+				end
+			end
+		else
+			settings.gamepassRoles = settings.gamePassRoles
+		end
+		settings.gamePassRoles = nil
+	end
 	for key, value in MIGRATE do
 		if settings[key] ~= nil then
 			if type(value) == "function" then

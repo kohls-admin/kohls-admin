@@ -3200,6 +3200,134 @@ describe("Chat and Server · Saved logs, sync hooks & 60s command log reveal", f
 			server:shutdown()
 		end
 	)
+
+	test(
+		"Private server boot with legacy Settings migrates gamePassRoles/rankAndAbove/moderator aliases, guards malformed entries, and clones sibling Tools",
+		function()
+			local world = sert.sim.new({ backing = true })
+			local server = world:server({ skew = 0 })
+			local sh = Harness.newPeerEnv(server, { isStudio = false })
+			sh.env.game._props.PrivateServerId = "priv-compat-1"
+			sh.env.game._props.PrivateServerOwnerId = 888
+
+			-- Pre-v0.20.0 LoadAsset(172732271) fallback leaves Tools as a sibling of MainModule under Loader
+			local existingTools = sh.Server:FindFirstChild("Tools")
+			if existingTools then
+				existingTools:Destroy()
+			end
+			local loaderParent = sh.env.Instance.new("Folder")
+			loaderParent.Name = "LegacyLoaderAsset"
+			local siblingTools = sh.env.Instance.new("Folder")
+			siblingTools.Name = "Tools"
+			local dummyTool = sh.env.Instance.new("Tool")
+			dummyTool.Name = "Building Tools"
+			dummyTool.Parent = siblingTools
+			siblingTools.Parent = loaderParent
+			sh.KA.Parent = loaderParent
+
+			local _K = sh:requireK()
+			sert.eq(_K.Tools ~= nil, true)
+			sert.eq(_K.Tools.Parent, sh.Server)
+			sert.eq(_K.Tools:FindFirstChild("Building Tools") ~= nil, true)
+			-- Original sibling Tools stays intact in the loaded asset
+			sert.eq(siblingTools.Parent, loaderParent)
+
+			-- Older/malformed Settings: omits freeAdmin, uses camelCase gamePassRoles, legacy rankAndAbove=false,
+			-- "moderator" alias in userRoles/groupRoles/gamePassRoles/friendRoles/commands, malformed roles/userRoles/prefix
+			local legacySettings: any = {
+				prefix = {},
+				userRoles = {
+					moderator = { 888 },
+					unknown_role_old = { 888 },
+					admin = "not_a_table",
+				},
+				gamePassRoles = {
+					[777001] = { "moderator", "unknown_role_old" },
+				},
+				groupRoles = {
+					[555001] = {
+						{ rank = 100, roles = { "moderator", "unknown_role_old" }, rankAndAbove = false },
+					},
+					[555002] = {
+						[50] = "administrator",
+					},
+				},
+				friendRoles = { "moderator", "unknown_role_old" },
+				commands = {
+					moderator = { help = true },
+					unknown_role_old = { help = false },
+				},
+				roles = {
+					"bad_non_table_entry",
+					{ name = "MissingKeyRole" },
+					{ _key = "customminimal" },
+				},
+			}
+
+			local mps = sh.env.game:GetService("MarketplaceService")
+			local rawMpsMethods = rawget(mps, "_methods") :: { [string]: any }?
+			local origOwns = if rawMpsMethods then rawMpsMethods.UserOwnsGamePassAsync else nil
+			local mpsMethods = table.clone(rawMpsMethods or {})
+			mpsMethods.UserOwnsGamePassAsync = function()
+				return true
+			end
+			rawset(mps, "_methods", mpsMethods)
+
+			_K.initialize(legacySettings)
+			world:run(0.3)
+
+			-- Defaults & migrations succeeded without aborting initialization
+			sert.eq(_K.ready, true)
+			sert.eq(_K.Data.settings.freeAdmin, {})
+			sert.eq(_K.Data.settings.prefix, { ";", ":" })
+			sert.eq(_K.Data.roles.customminimal.name, "customminimal")
+			sert.eq(_K.Data.roles.customminimal.color, "#ffffff")
+			sert.eq(type(_K.Data.roles.customminimal.permissions), "table")
+
+			-- Private server owner received canonical "mod" from userRoles.moderator (no undefined "moderator" entry)
+			sert.eq(_K.Data.members["888"] ~= nil, true)
+			sert.eq(_K.Data.members["888"].roles, { "mod" })
+			sert.eq(_K.Data.roles.mod.commands.help, true)
+
+			-- camelCase gamePassRoles migrated to gamepassRoles + resolved to "mod"
+			sert.eq(_K.Data.async.gamepass[777001], { "mod" })
+			sert.eq(table.find(_K.Data.roles.mod.gamepasses, 777001) ~= nil, true)
+
+			-- groupRoles rankAndAbove=false mapped to exactRank=true and roles resolved
+			sert.eq(_K.Data.async.group[555001][1].exactRank, true)
+			sert.eq(_K.Data.async.group[555001][1].roles, { "mod" })
+			sert.eq(_K.Data.async.group[555002][1].roles, { "admin" })
+			sert.eq(_K.Data.friendRoles, { "mod" })
+
+			-- PromptGamePassPurchaseFinished resolves alias and ignores unknown roles without crashing
+			local buyer = sh.env:addPlayer(889, "PassBuyer")
+			_K.Data.async.gamepass[777002] = { "moderator", "ghost_pass_role" }
+			mps.PromptGamePassPurchaseFinished:Fire(buyer, 777002, true)
+			world:run(0.2)
+			sert.eq(_K.Data.members["889"].roles, { "mod" })
+
+			-- DataStore SYNC.members and SYNC.settings resolve persisted "moderator" -> "mod" and keep prefix valid
+			local dss = sh.env.game:GetService("DataStoreService")
+			local ds = dss:GetDataStore("_KData", "_K_0.1888")
+			ds:SetAsync("Main", {
+				{ ["890"] = { "LegacyMod", { "moderator", "ghost_saved_role" } } },
+				{ freeAdmin = { "moderator", "ghost_saved_role" }, prefix = {} },
+			})
+			server:spawn(function()
+				_K.Data.initialize("_K_0.1888")
+			end)
+			world:run(0.3)
+			sert.eq(_K.Data.members["890"].roles, { "mod" })
+			sert.eq(_K.Data.members["890"].persist, { "mod" })
+			sert.eq(_K.Data.savedSettings.freeAdmin, { "mod" })
+			sert.eq(#_K.Data.savedSettings.prefix > 0, true)
+
+			if origOwns then
+				mpsMethods.UserOwnsGamePassAsync = origOwns
+			end
+			server:shutdown()
+		end
+	)
 end)
 
 do

@@ -181,6 +181,7 @@ local Data = {
 	settingsModuleData = nil,
 	settings = {
 		announcement = false,
+		freeAdmin = {},
 		useSavedSettings = true,
 
 		prefix = { ";", ":" },

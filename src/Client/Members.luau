@@ -301,17 +301,22 @@ function Members.new(_K)
 	end
 
 	local function roleChip(index, roleId: string, item)
-		local role = _K.Data.roles[roleId]
+		local resolved = _K.Auth.resolveRoleId(roleId, true)
+		local role = resolved and _K.Data.roles[resolved]
 		if not role then
 			return nil
 		end
-		local color = Color3.fromHex(role.color)
+		local okColor, color = pcall(Color3.fromHex, role.color)
+		if not okColor then
+			color = Color3.new(1, 1, 1)
+		end
 
 		local canRemove = UI.computed(function()
 			local userRoleRank = _K.client.rank()
 			local rank = role._rank
 			for _, id in item.roles() do
-				local otherRole = _K.Data.roles[id]
+				local otherResolved = _K.Auth.resolveRoleId(id, true)
+				local otherRole = otherResolved and _K.Data.roles[otherResolved]
 				if otherRole and otherRole._rank then
 					rank = math.max(rank, otherRole._rank)
 				end

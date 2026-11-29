@@ -164,7 +164,9 @@ return function(_K)
 		_K.Data.settingsModuleData = settings
 
 		if type(settings.prefix) == "string" then
-			settings.prefix = { settings.prefix }
+			settings.prefix = if settings.prefix ~= "" then { settings.prefix } else nil
+		elseif settings.prefix ~= nil and (type(settings.prefix) ~= "table" or #settings.prefix == 0) then
+			settings.prefix = nil
 		end
 
 		-- format array role hierarchy
@@ -177,11 +179,19 @@ return function(_K)
 				end
 				local customRoles = {}
 				for rank, definition in settings.roles do
+					if type(definition) ~= "table" then
+						warn(`Skipped invalid role definition at key "{tostring(rank)}"`)
+						continue
+					end
 					if type(rank) == "number" then
 						if definition._key == "default" then
 							definition._key = "everyone"
 						end
 						settings.roles[rank] = nil
+						if type(definition._key) ~= "string" or definition._key == "" then
+							warn(`Skipped role definition at index {rank}: missing string _key`)
+							continue
+						end
 						definition._rank = rank - 1
 						customRoles[definition._key] = definition
 					else
@@ -199,15 +209,26 @@ return function(_K)
 								existing[k] = v
 							end
 						end
+						if type(existing.permissions) ~= "table" then
+							existing.permissions = {}
+						end
 						if
 							definition.onlyTargetSelf ~= nil
-							and (not definition.permissions or definition.permissions.targetOthers == nil)
+							and (type(definition.permissions) ~= "table" or definition.permissions.targetOthers == nil)
 						then
 							existing.permissions.targetOthers = not definition.onlyTargetSelf
 						end
 					else
-						definition._rank = definition._rank or 0
-						definition.permissions = definition.permissions or {}
+						definition._rank = tonumber(definition._rank) or 0
+						definition.name = if type(definition.name) == "string" and definition.name ~= ""
+							then definition.name
+							else roleKey
+						definition.color = if type(definition.color) == "string" and definition.color ~= ""
+							then definition.color
+							else "#ffffff"
+						definition.permissions = if type(definition.permissions) == "table"
+							then definition.permissions
+							else {}
 						if definition.permissions.targetOthers == nil then
 							definition.permissions.targetOthers = not definition.onlyTargetSelf
 						end
@@ -218,16 +239,42 @@ return function(_K)
 			settings.roles = roles
 		end
 
-		settings.bans = settings.bans or {}
+		settings.bans = if type(settings.bans) == "table" then settings.bans else {}
 		_K.Data.bans = table.clone(settings.bans)
 		_K.Data.roles = table.clone(settings.roles)
 
 		_K.Data.Migrate.Settings(settings)
 
+		local function resolveRoleList(roleList: any, excludeEveryone: boolean?): { string }
+			local resolvedList = {}
+			if type(roleList) == "string" then
+				roleList = { roleList }
+			end
+			if type(roleList) ~= "table" then
+				return resolvedList
+			end
+			for _, roleId in roleList do
+				local resolved = _K.Auth.resolveRoleId(roleId)
+				if
+					resolved
+					and (not excludeEveryone or resolved ~= "everyone")
+					and not table.find(resolvedList, resolved)
+				then
+					table.insert(resolvedList, resolved)
+				end
+			end
+			return resolvedList
+		end
+
+		if settings.freeAdmin ~= nil then
+			settings.freeAdmin = resolveRoleList(settings.freeAdmin, true)
+		end
+
 		local ignoredSettings = {
 			bans = true,
 			userRoles = true,
 			assetRoles = true,
+			gamePassRoles = true,
 			gamepassRoles = true,
 			subscriptionRoles = true,
 			groupRoles = true,
@@ -256,16 +303,17 @@ return function(_K)
 
 		task.spawn(function() -- populate ban names
 			for userId, ban in _K.Data.bans do
-				if not ban[1] then
+				if type(ban) == "table" and not ban[1] then
 					ban[1] = Util.getUserInfo(userId).Username
 				end
 			end
 		end)
 
-		if settings.commands then
+		if type(settings.commands) == "table" then
 			for role, commands in settings.commands do
-				local roleData = _K.Data.roles[role]
-				if roleData then
+				local resolvedRole = _K.Auth.resolveRoleId(role)
+				local roleData = resolvedRole and _K.Data.roles[resolvedRole]
+				if roleData and type(commands) == "table" then
 					if roleData.commands then
 						_K.Util.Table.merge(roleData.commands, commands)
 					else
@@ -299,8 +347,12 @@ return function(_K)
 		end)
 
 		-- define user roles
-		if settings.userRoles then
+		if type(settings.userRoles) == "table" then
 			for role, users in settings.userRoles do
+				local resolvedRole = _K.Auth.resolveRoleId(role)
+				if not resolvedRole or resolvedRole == "everyone" or type(users) ~= "table" then
+					continue
+				end
 				for _, user in users do
 					task.spawn(function()
 						local userId
@@ -315,7 +367,7 @@ return function(_K)
 							userId = tonumber(user)
 						end
 						if userId then
-							task.spawn(_K.Auth.userRoleAdd, userId, role)
+							task.spawn(_K.Auth.userRoleAdd, userId, resolvedRole)
 						end
 					end)
 				end
@@ -323,28 +375,50 @@ return function(_K)
 		end
 
 		function _K.setupPurchasables(purchasables, key)
+			if type(purchasables) ~= "table" then
+				return
+			end
 			for id, roles in purchasables do
-				for _, role in roles do
+				for _, role in resolveRoleList(roles, true) do
 					local roleData = _K.Data.roles[role]
 					if roleData then
 						roleData[key] = roleData[key] or {}
-						table.insert(roleData[key], id)
+						if not table.find(roleData[key], id) then
+							table.insert(roleData[key], id)
+						end
 					end
 				end
 			end
 		end
 
-		if settings.assetRoles then
-			Util.Table.deepMerge(_K.Data.async.asset, settings.assetRoles, true)
-			_K.setupPurchasables(settings.assetRoles, "assets")
+		local function normalizePurchasables(purchasables: any): { [any]: { string } }
+			local normalized = {}
+			if type(purchasables) ~= "table" then
+				return normalized
+			end
+			for id, roles in purchasables do
+				local resolved = resolveRoleList(roles, true)
+				if #resolved > 0 then
+					normalized[id] = resolved
+				end
+			end
+			return normalized
 		end
-		if settings.gamepassRoles then
-			Util.Table.deepMerge(_K.Data.async.gamepass, settings.gamepassRoles, true)
-			_K.setupPurchasables(settings.gamepassRoles, "gamepasses")
+
+		if type(settings.assetRoles) == "table" then
+			local assetRoles = normalizePurchasables(settings.assetRoles)
+			Util.Table.deepMerge(_K.Data.async.asset, assetRoles, true)
+			_K.setupPurchasables(assetRoles, "assets")
 		end
-		if settings.subscriptionRoles then
-			Util.Table.deepMerge(_K.Data.async.subscription, settings.subscriptionRoles, true)
-			_K.setupPurchasables(settings.subscriptionRoles, "subscriptions")
+		if type(settings.gamepassRoles) == "table" then
+			local gamepassRoles = normalizePurchasables(settings.gamepassRoles)
+			Util.Table.deepMerge(_K.Data.async.gamepass, gamepassRoles, true)
+			_K.setupPurchasables(gamepassRoles, "gamepasses")
+		end
+		if type(settings.subscriptionRoles) == "table" then
+			local subscriptionRoles = normalizePurchasables(settings.subscriptionRoles)
+			Util.Table.deepMerge(_K.Data.async.subscription, subscriptionRoles, true)
+			_K.setupPurchasables(subscriptionRoles, "subscriptions")
 		end
 
 		if type(settings.groupRoles) == "table" then
@@ -361,15 +435,16 @@ return function(_K)
 				for k, rule in rules do
 					if type(rule) == "table" then
 						local rank = tonumber(rule.rank)
-						local roles = if type(rule.roles) == "string"
-							then { rule.roles }
-							elseif type(rule.roles) == "table" then rule.roles
+						local roles = resolveRoleList(rule.roles, true)
+						local exactRank = if rule.exactRank ~= nil
+							then rule.exactRank
+							elseif rule.rankAndAbove == false then true
 							else nil
-						if rank and roles then
-							table.insert(definition, { rank = rank, roles = roles, exactRank = rule.exactRank })
+						if rank and #roles > 0 then
+							table.insert(definition, { rank = rank, roles = roles, exactRank = exactRank })
 						end
 					elseif tonumber(k) then
-						local roleId = if type(rule) == "string"
+						local rawRoleId = if type(rule) == "string"
 							then rule
 							elseif tonumber(rule) then defaultRoles[math.clamp(
 								math.abs(tonumber(rule) :: number),
@@ -377,7 +452,8 @@ return function(_K)
 								5
 							)]
 							else nil
-						if roleId and _K.Data.roles[roleId] then
+						local roleId = if rawRoleId then _K.Auth.resolveRoleId(rawRoleId) else nil
+						if roleId and roleId ~= "everyone" and _K.Data.roles[roleId] then
 							table.insert(definition, { rank = tonumber(k) :: number, roles = { roleId } })
 						end
 					end
@@ -388,35 +464,38 @@ return function(_K)
 			_K.Auth.prefetchGroupEntryRanks()
 		end
 
-		if settings.friendRoles and #settings.friendRoles > 0 then
-			_K.Data.friendRoles = table.clone(settings.friendRoles)
-			task.spawn(function()
-				while not _K.creatorId do
-					task.wait()
-				end
-				if _K.creatorId <= 0 then
-					return
-				end
-				local ok, friendPages = Util.Retry(function()
-					return _K.Service.Players:GetFriendsAsync(_K.creatorId)
-				end)
-				if not ok then
-					warn(`Failed to load friend roles: {friendPages}`)
-					return
-				end
-				local okIter, iterator = pcall(Util.iterPageItems, friendPages)
-				if not okIter then
-					warn(`Failed to iterate friend roles: {iterator}`)
-					return
-				end
-				for item, _pageNo in iterator do
-					if item.Id then
-						for _, role in settings.friendRoles do
-							_K.Auth.userRoleAdd(item.Id, role)
+		if type(settings.friendRoles) == "table" then
+			local friendRoles = resolveRoleList(settings.friendRoles, true)
+			if #friendRoles > 0 then
+				_K.Data.friendRoles = friendRoles
+				task.spawn(function()
+					while not _K.creatorId do
+						task.wait()
+					end
+					if _K.creatorId <= 0 then
+						return
+					end
+					local ok, friendPages = Util.Retry(function()
+						return _K.Service.Players:GetFriendsAsync(_K.creatorId)
+					end)
+					if not ok then
+						warn(`Failed to load friend roles: {friendPages}`)
+						return
+					end
+					local okIter, iterator = pcall(Util.iterPageItems, friendPages)
+					if not okIter then
+						warn(`Failed to iterate friend roles: {iterator}`)
+						return
+					end
+					for item, _pageNo in iterator do
+						if item.Id then
+							for _, role in friendRoles do
+								_K.Auth.userRoleAdd(item.Id, role)
+							end
 						end
 					end
-				end
-			end)
+				end)
+			end
 		end
 
 		for role, roleData in _K.Data.roles do
@@ -457,10 +536,12 @@ return function(_K)
 					end
 					local rolesAdded = {}
 					for _, role in roles do
-						local roleAdded = _K.Auth.asyncRoleAdd(player.UserId, role)
-						if roleAdded then
-							local roleData = _K.Data.roles[role]
-							table.insert(rolesAdded, `<b><font color="{roleData.color}">{roleData.name}</font></b>`)
+						local resolved = _K.Auth.resolveRoleId(role)
+						if resolved and _K.Auth.asyncRoleAdd(player.UserId, resolved) then
+							local roleData = _K.Data.roles[resolved]
+							if roleData then
+								table.insert(rolesAdded, `<b><font color="{roleData.color}">{roleData.name}</font></b>`)
+							end
 						end
 					end
 

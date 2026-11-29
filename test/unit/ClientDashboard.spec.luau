@@ -2920,6 +2920,68 @@ describe("Client and UI · Dashboard ping & 2026 Compliance", function()
 		end
 	)
 
+	test(
+		"Client rolesNotification, Settings Free Admin selector, and Members roleChip stay resilient with omitted freeAdmin, legacy aliases, and invalid role colors",
+		function()
+			local world, _srvMounted, _cliMounted, _sK, cK = getOrCreateFullClientSut()
+			local function fastRun(seconds: number)
+				world:step(1 / 60)
+				if seconds > 1 / 30 then
+					world:step(seconds - 1 / 60)
+				end
+			end
+
+			local origMember = cK.Data.members["1"]
+			local origFreeAdmin = cK.Data.settings.freeAdmin
+			local origFreeAdminSignal = cK.client.settings.freeAdmin:peek()
+			local origCustomRole = cK.Data.roles.badcolorrole
+
+			-- 1. rolesNotification handles nil freeAdmin, legacy "moderator" alias, and unknown role IDs without error
+			cK.Data.members["1"] = { name = "ModAccount", roles = { "moderator", "ghost_client_role" }, persist = {} }
+			cK.Data.settings.freeAdmin = nil
+			local okNilFree = pcall(cK.client.rolesNotification)
+			sert.eq(okNilFree, true)
+
+			cK.Data.settings.freeAdmin = { "moderator", "ghost_client_role" }
+			local okAliasFree = pcall(cK.client.rolesNotification)
+			sert.eq(okAliasFree, true)
+
+			-- 2. Settings Free Admin Select stays nil-safe when freeAdmin contains an unknown or aliased role
+			cK.client.settings.freeAdmin({ "ghost_client_role" }, true)
+			fastRun(0.05)
+			cK.client.settings.freeAdmin({ "moderator" }, true)
+			fastRun(0.05)
+			sert.eq(#world.scheduler.errors, 0)
+
+			-- 3. Members roleChip resolves legacy alias and tolerates malformed hex color on custom roles
+			cK.Data.roles.badcolorrole = {
+				_key = "badcolorrole",
+				_rank = 1,
+				name = "Bad Color",
+				color = "not-a-hex-color",
+				permissions = {},
+			}
+			cK.Data.members["9901"] = {
+				name = "LegacyChipUser",
+				roles = { "moderator", "badcolorrole", "ghost_client_role" },
+				persist = {},
+			}
+			cK.client.members(cK.Data.members, true)
+			cK.client.dashboard.Members._instance.Visible = true
+			fastRun(0.1)
+			sert.eq(#world.scheduler.errors, 0)
+
+			-- Restore shared SUT state
+			cK.Data.members["9901"] = nil
+			cK.Data.roles.badcolorrole = origCustomRole
+			cK.Data.members["1"] = origMember
+			cK.Data.settings.freeAdmin = origFreeAdmin
+			cK.client.settings.freeAdmin(origFreeAdminSignal, true)
+			cK.client.members(cK.Data.members, true)
+			fastRun(0.05)
+		end
+	)
+
 	sert.afterAll(ClientHarness.resetFullClientSut)
 end)
 

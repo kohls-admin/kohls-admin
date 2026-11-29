@@ -37,6 +37,21 @@ if Server then
 	Server.Parent = Util.Service.ServerStorage
 end
 
+local toolsFolder
+if Server then
+	toolsFolder = Server:FindFirstChild("Tools")
+	if not toolsFolder and script.Parent then
+		local siblingTools = script.Parent:FindFirstChild("Tools")
+		if siblingTools then
+			toolsFolder = siblingTools:Clone()
+			toolsFolder.Parent = Server
+		end
+	end
+	if not toolsFolder then
+		toolsFolder = Server:WaitForChild("Tools", 5)
+	end
+end
+
 local _K = {
 	script = script,
 	IsClient = RunService:IsClient(),
@@ -73,7 +88,7 @@ local _K = {
 	-- shorthand
 	Service = Util.Service,
 	Server = Server,
-	Tools = Server and Server:WaitForChild("Tools", 5),
+	Tools = toolsFolder,
 	ChatCommands = nil,
 
 	client = nil,
