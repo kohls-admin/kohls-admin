@@ -1,25 +1,71 @@
 local _K
 local tools = {}
 
+local function getRestrictedRoles(tool: Tool): ({ string }, boolean)
+	local value = tool:GetAttribute("KohlRoles")
+	if type(value) ~= "string" or not string.find(value, "%S") then
+		return {}, false
+	end
+
+	local roles = {}
+	for name in string.gmatch(value, "[^,]+") do
+		local trimmed = string.match(name, "^%s*(.-)%s*$")
+		name = string.lower(trimmed or "")
+		for roleId, role in _K.Data.roles do
+			if string.lower(roleId) == name or string.lower(role.name) == name then
+				table.insert(roles, roleId)
+				break
+			end
+		end
+	end
+	return roles, true
+end
+
+local function canUseTool(userId: number, tool: Tool): boolean
+	local roles, restricted = getRestrictedRoles(tool)
+	if not restricted then
+		return true
+	end
+	local member = _K.Data.members[tostring(userId)]
+	if not member then
+		return false
+	end
+	for _, roleId in roles do
+		if member.roles and table.find(member.roles, roleId) then
+			return true
+		end
+	end
+	return false
+end
+
 local typeTool = {
-	validate = function(input: string, from: number): (boolean, string?)
+	validate = function(input: string, argument: any): (boolean, string?)
 		local query = string.lower(input)
 		for _, tool in tools do
 			if string.find(string.lower(tool.Name), query, 1, true) == 1 then
+				if _K.IsServer and not canUseTool(argument.command.from, tool) then
+					return false, "You do not have access to this tool"
+				end
 				return true
 			end
 		end
 		return false, "Invalid tool"
 	end,
-	parse = function(input: string, from: number): Tool
+	parse = function(input: string, argument: any): Tool
 		local query = string.lower(input)
 		for _, tool in tools do
 			if string.lower(tool.Name) == query then
+				if _K.IsServer and not canUseTool(argument.command.from, tool) then
+					error("You do not have access to this tool")
+				end
 				return tool
 			end
 		end
 		for _, tool in tools do
 			if string.find(string.lower(tool.Name), query, 1, true) == 1 then
+				if _K.IsServer and not canUseTool(argument.command.from, tool) then
+					error("You do not have access to this tool")
+				end
 				return tool
 			end
 		end
@@ -31,8 +77,17 @@ local typeTool = {
 	prefixes = { ["^all$"] = "allTools" },
 }
 
-local function allParse()
-	return #tools > 0 and tools, "No valid tool found"
+local function allParse(_, argument)
+	local available = tools
+	if _K.IsServer then
+		available = {}
+		for _, tool in tools do
+			if canUseTool(argument.command.from, tool) then
+				table.insert(available, tool)
+			end
+		end
+	end
+	return #available > 0 and available, "No valid tool found"
 end
 
 local typeAllTools = {
@@ -87,13 +142,35 @@ return function(context)
 		registerSource(_K.Service.ServerStorage)
 		registerSource(_K.Service.StarterPack)
 
-		local _ = _K.Remote.Tools:Connect(function(player)
-			if _K.Auth.hasCommand(player.UserId, "tools") then
-				local toolData = table.create(#tools)
-				for i, tool in tools do
-					toolData[i] = { Name = tool.Name }
+		local function getToolData(player: Player)
+			local toolData = {}
+			for _, tool in tools do
+				if canUseTool(player.UserId, tool) then
+					table.insert(toolData, { Name = tool.Name })
 				end
-				_K.Remote.Tools:Fire(player, toolData)
+			end
+			return toolData
+		end
+
+		local function syncTools(player: Player)
+			if _K.Auth.hasCommand(player.UserId, "tools") then
+				_K.Remote.Tools:Fire(player, getToolData(player))
+			end
+		end
+
+		local _ = _K.Remote.Tools:Connect(function(player)
+			syncTools(player)
+		end)
+		local _roleAdded = _K.Hook.roleAdded:Connect(function(userId: number)
+			local player = _K.Service.Players:GetPlayerByUserId(userId)
+			if player then
+				syncTools(player)
+			end
+		end)
+		local _roleRemoved = _K.Hook.roleRemoved:Connect(function(userId: number)
+			local player = _K.Service.Players:GetPlayerByUserId(userId)
+			if player then
+				syncTools(player)
 			end
 		end)
 
@@ -101,14 +178,8 @@ return function(context)
 			if not _K.ready then
 				_K.Hook.init:Wait()
 			end
-			local toolData = table.create(#tools)
-			for i, tool in tools do
-				toolData[i] = { Name = tool.Name }
-			end
 			for _, player in _K.Service.Players:GetPlayers() do
-				if _K.Auth.hasCommand(player.UserId, "tools") then
-					_K.Remote.Tools:Fire(player, toolData)
-				end
+				syncTools(player)
 			end
 		end)
 	else -- Client

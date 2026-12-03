@@ -1070,7 +1070,7 @@ return {
 				end,
 				RenderItem = function(self, item, tool)
 					item.tool = tool
-					item.Text(if tool == "all" then "all (Everything)" else tool)
+					item.Text(if tool == "all" then "all (All Tools)" else tool)
 				end,
 				ItemSize = scrollerItemSize,
 			}

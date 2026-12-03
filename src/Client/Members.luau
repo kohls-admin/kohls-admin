@@ -17,10 +17,12 @@ function Members.new(_K)
 		if newRoleDialog then
 			return
 		end
+
 		local roleChoice = UI.signal({ Id = "vip", Name = "VIP" })
 		local roleChoices = UI.signal({ { Id = "vip", Name = "VIP" } })
 		roleDialogTarget = UI.signal(nil)
 		local lookup = 0
+
 		local function resetRoleTargetInput()
 			roleDialogTarget:set(nil)
 			roleDialogInput:SetValue("")
@@ -39,17 +41,18 @@ function Members.new(_K)
 
 			[UI.Hook] = {
 				Value = function(value)
-					-- the name lookup yields, so it runs off the reactive graph; a newer lookup drops this one
-					-- clear the target until it resolves so actions can't hit the previous user
 					lookup += 1
 					local current = lookup
 					roleDialogTarget:set(nil)
+
 					if value == "" then
 						UI.flush()
 						return
 					end
+
 					task.spawn(function()
 						local userId
+
 						if tonumber(value) then
 							userId = tonumber(value)
 						else
@@ -57,6 +60,7 @@ function Members.new(_K)
 								pcall(_K.Service.Players.GetUserIdFromNameAsync, _K.Service.Players, value)
 							userId = ok and result
 						end
+
 						if current ~= lookup then
 							return
 						end
@@ -73,6 +77,7 @@ function Members.new(_K)
 						}
 
 						_K.Data.targetLimits[_K.LocalPlayer.UserId] = 0
+
 						if userId and not _K.Auth.targetUserArgument(fauxArg, userId, userId) then
 							userId = nil
 							task.defer(resetRoleTargetInput)
@@ -80,21 +85,23 @@ function Members.new(_K)
 
 						local member = _K.Data.members[tostring(userId)] or {}
 						local availableRoles = {}
+
 						for rank, role in _K.Data.rolesList do
-							if
-								rank == 0 or (rank >= _K.client.rank:peek() and _K.creatorId ~= _K.LocalPlayer.UserId)
-							then
+							if rank == 0 or (rank >= _K.client.rank:peek() and _K.creatorId ~= _K.LocalPlayer.UserId) then
 								continue
 							end
+
 							local hasRole = if _K.Auth.hasPermission(_K.LocalPlayer.UserId, "saveRoles")
 								then table.find(member.persist or {}, role._key)
 								else table.find(member.roles or {}, role._key)
+
 							if hasRole then
 								continue
 							end
+
 							table.insert(availableRoles, { Id = role._key, Name = role.name })
 						end
-						-- roleChoice stays a role table, Confirm reads its Id
+
 						roleChoice(availableRoles[1] or { Id = "", Name = "" })
 						roleChoices(availableRoles)
 						roleDialogTarget:set(userId)
@@ -120,6 +127,7 @@ function Members.new(_K)
 
 			UI.new "ListItem" {
 				Text = "User",
+
 				UI.new "ImageLabel" {
 					BackgroundTransparency = UI.Theme.TransparencyHeavy,
 					BackgroundColor3 = UI.Theme.PrimaryText,
@@ -127,18 +135,22 @@ function Members.new(_K)
 					Image = function()
 						return `rbxthumb://type=AvatarHeadShot&id={roleDialogTarget()}&w=48&h=48`
 					end,
+
 					UI.aspectRatio(1, "scale", "height"),
 					UI.corner(UI.Theme.CornerPadded),
 				},
+
 				roleDialogInput,
 			},
 
 			UI.new "ListItem" {
 				Text = "Role",
+
 				UI.new "Select" {
 					Value = roleChoice,
 					Choices = roleChoices,
 				},
+
 				Visible = function()
 					return roleDialogTarget() and #roleChoices() > 0
 				end,
@@ -146,11 +158,13 @@ function Members.new(_K)
 
 			UI.new "Button" {
 				Label = "Confirm",
+
 				Activated = function()
 					if roleDialogTarget:peek() and roleChoice:peek().Id ~= "" then
 						local save = _K.Registry.commands.role.LocalPlayerAuthorized
 						local cmd =
 							`{_K.getCommandPrefix()}{if save then "" else "temp"}role {roleDialogTarget()} {roleChoice().Id}`
+
 						_K.Process.runCommands(_K, _K.LocalPlayer.UserId, cmd)
 						newRoleDialog.Visible(false)
 						resetRoleTargetInput()
@@ -180,42 +194,63 @@ function Members.new(_K)
 
 		Activated = function()
 			ensureNewRoleDialog()
+
 			if not newRoleDialog.Visible:peek() then
 				roleDialogTarget:set(nil)
 				roleDialogInput:SetValue("")
 				UI.Sound.Hover03:Play()
 			end
+
 			newRoleDialog.Visible(not newRoleDialog.Visible:peek())
 		end,
 	}
-	UI.new "Tooltip" { Parent = newMemberButton, Text = "New Member", Hovering = newMemberButton._hovering }
-	UI.edit(newMemberButton._instance.UICorner)({ CornerRadius = UI.Theme.CornerPadded })
+
+	UI.new "Tooltip" {
+		Parent = newMemberButton,
+		Text = "New Member",
+		Hovering = newMemberButton._hovering,
+	}
+
+	UI.edit(newMemberButton._instance.UICorner)({
+		CornerRadius = UI.Theme.CornerPadded,
+	})
 
 	local itemSize, roleMenu, target
+
 	local function ensureRoleMenu()
 		if roleMenu then
 			return
 		end
-		-- measured off the reactive graph: GetTextBoundsAsync yields and must never run inside a computed
+
 		local roleTextWidth = UI.textWidth(function()
 			_K.client.rank()
+
 			local font = UI.Theme.Font()
 			local size = UI.Theme.FontSize()
 			local requests = {}
+
 			for _, role in _K.Data.roles do
-				table.insert(requests, { Text = role.name, Font = font, Size = size, RichText = true })
+				table.insert(requests, {
+					Text = role.name,
+					Font = font,
+					Size = size,
+					RichText = true,
+				})
 			end
+
 			return requests
 		end)
 
 		itemSize = UI.computed(function()
 			_K.client.rank()
+
 			local size = UI.Theme.FontSize()
 			local padding = UI.Theme.Padding().Offset
 			local maxWidth: number = math.max(size, roleTextWidth())
 
 			local canSave = _K.Auth.hasPermission(_K.LocalPlayer.UserId, "saveRoles")
 			local cloudWidth = canSave and (size + padding) or 0
+
 			return UDim2.fromOffset(maxWidth + padding * 3 + size + cloudWidth, math.round(size + padding))
 		end)
 
@@ -224,8 +259,8 @@ function Members.new(_K)
 			RightAlign = true,
 			Size = UDim2.new(),
 		}
-		roleMenu._content.AutomaticSize = Enum.AutomaticSize.X
 
+		roleMenu._content.AutomaticSize = Enum.AutomaticSize.X
 		target = UI.signal(nil)
 
 		local function hoverClick(value)
@@ -238,6 +273,7 @@ function Members.new(_K)
 			if not role._rank or role._rank == 0 then
 				continue
 			end
+
 			local roleButton = UI.new "Button" {
 				Parent = roleMenu,
 				LayoutOrder = math.min(1e9, role._rank :: number),
@@ -253,13 +289,17 @@ function Members.new(_K)
 				Padding = UDim.new(),
 				Size = itemSize,
 				TextXAlignment = Enum.TextXAlignment.Left,
+
 				Visible = function()
 					local member = target() or {}
+
 					local hasCommand = _K.Registry.commands.role.LocalPlayerAuthorized
 						or _K.Registry.commands.temprole.LocalPlayerAuthorized
+
 					local hasRole = if _K.Auth.hasPermission(_K.LocalPlayer.UserId, "saveRoles")
 						then table.find(member.persist or {}, roleId)
 						else table.find(member.roles or {}, roleId)
+
 					return (_K.client.rank() > role._rank or _K.creatorId == _K.LocalPlayer.UserId)
 						and hasCommand
 						and not hasRole
@@ -274,6 +314,7 @@ function Members.new(_K)
 						return UDim2.new(1, UI.Theme.Padding().Offset, 1, 0)
 					end,
 					SizeConstraint = Enum.SizeConstraint.RelativeYY,
+
 					Visible = function()
 						_K.client.rank()
 						return _K.Auth.hasPermission(_K.LocalPlayer.UserId, "saveRoles")
@@ -282,14 +323,17 @@ function Members.new(_K)
 
 				Activated = function()
 					UI.deactivateState(roleMenu.Visible, "floating")
+
 					if _K.client.rank:peek() > role._rank or _K.creatorId == _K.LocalPlayer.UserId then
 						local save = _K.Registry.commands.role.LocalPlayerAuthorized
 						local cmd =
 							`{_K.getCommandPrefix()}{if save then "" else "temp"}role {target().userId} {roleId}`
+
 						_K.Process.runCommands(_K, _K.LocalPlayer.UserId, cmd)
 					end
 				end,
 			}
+
 			UI.effect(UI.on(roleButton._hovering, hoverClick, true)):get()
 		end
 	end
@@ -301,30 +345,32 @@ function Members.new(_K)
 	end
 
 	local function roleChip(index, roleId: string, item)
-		local resolved = _K.Auth.resolveRoleId(roleId, true)
-		local role = resolved and _K.Data.roles[resolved]
+		local role = _K.Data.roles[roleId]
+
 		if not role then
 			return nil
 		end
-		local okColor, color = pcall(Color3.fromHex, role.color)
-		if not okColor then
-			color = Color3.new(1, 1, 1)
-		end
+
+		local color = Color3.fromHex(role.color)
 
 		local canRemove = UI.computed(function()
-			local userRoleRank = _K.client.rank()
-			local rank = role._rank
-			for _, id in item.roles() do
-				local otherResolved = _K.Auth.resolveRoleId(id, true)
-				local otherRole = otherResolved and _K.Data.roles[otherResolved]
-				if otherRole and otherRole._rank then
-					rank = math.max(rank, otherRole._rank)
-				end
-			end
-			return (
-				(role and userRoleRank > role._rank and userRoleRank > rank)
-				or _K.creatorId == _K.LocalPlayer.UserId
-			) and _K.Registry.commands.unrole.LocalPlayerAuthorized
+			_K.client.rank()
+			return _K.Registry.commands.unrole.LocalPlayerAuthorized
+		end)
+
+		local chip = UI.new "Frame" {
+			LayoutOrder = index,
+			AutomaticSize = Enum.AutomaticSize.X,
+			BackgroundColor3 = color,
+			BackgroundTransparency = 0.75,
+			Size = UDim2.new(0, 0, 1, 0),
+		}
+
+		local chipHovering = UI.newSinkHoverState(chip, nil, { within = true })
+		local buttonHovering = UI.signal(false)
+
+		local showRemove = UI.computed(function()
+			return canRemove() and (chipHovering() or buttonHovering() or UI.Touch)
 		end)
 
 		local button = UI.new "Button" {
@@ -337,41 +383,50 @@ function Members.new(_K)
 				Size = UDim2.fromScale(0.5, 0.5),
 			},
 			Text = "",
-			Visible = canRemove,
+			Visible = showRemove,
 
 			Activated = function()
-				if
-					(_K.client.rank:peek() > role._rank or _K.creatorId == _K.LocalPlayer.UserId)
-					and _K.Registry.commands.unrole.LocalPlayerAuthorized
-				then
-					local member = item.target:peek()
-					local target = member.name or member.userId
-					if string.find(target, "%s") then
-						target = `"{target}"`
-					end
-					local cmd = `{_K.getCommandPrefix()}unrole {target} {roleId}`
-					_K.Process.runCommands(_K, _K.LocalPlayer.UserId, cmd)
+				local member = item.target:peek()
+				if not member then
+					return
 				end
+
+				local target = member.name or member.userId
+
+				if string.find(target, "%s") then
+					target = `"{target}"`
+				end
+
+				local cmd = `{_K.getCommandPrefix()}unrole {target} {roleId}`
+				_K.Process.runCommands(_K, _K.LocalPlayer.UserId, cmd)
 			end,
 		}
-		local tooltip = UI.new "Tooltip" { Parent = button, Text = "Remove Role", Hovering = button._hovering }
+
+		local tooltip = UI.new "Tooltip" {
+			Parent = button,
+			Text = "Remove Role",
+			Hovering = button._hovering,
+		}
+
+		local hoverSync = UI.effect(function()
+			buttonHovering(button._hovering())
+		end)
+		hoverSync:get()
+
 		button._instance.UIStroke:Destroy()
 
-		UI.edit(button._instance.UICorner)({ CornerRadius = roleRemoveCornerRadius })
+		UI.edit(button._instance.UICorner)({
+			CornerRadius = roleRemoveCornerRadius,
+		})
 
-		return UI.new "Frame" {
-			__CLEAN = { button, tooltip, canRemove },
-			LayoutOrder = index,
-			AutomaticSize = Enum.AutomaticSize.X,
-			BackgroundColor3 = color,
-			BackgroundTransparency = 0.75,
-			Size = UDim2.new(0, 0, 1, 0),
+		UI.edit(chip) {
+			__CLEAN = { button, tooltip, canRemove, chipHovering, buttonHovering, showRemove, hoverSync },
 
 			UI.corner(UI.Theme.CornerPadded),
 
 			UI.padding {
 				left = function()
-					return if canRemove() then UI.Theme.PaddingHalf() else UI.Theme.Padding()
+					return if showRemove() then UI.Theme.PaddingHalf() else UI.Theme.Padding()
 				end,
 				right = UI.Theme.Padding,
 				y = UI.Theme.PaddingHalf,
@@ -407,12 +462,15 @@ function Members.new(_K)
 				ScaleType = Enum.ScaleType.Fit,
 				Size = UDim2.fromScale(1, 1),
 				SizeConstraint = Enum.SizeConstraint.RelativeYY,
+
 				Visible = function()
 					local member = item.target()
 					return if member and member.persist and table.find(member.persist, roleId) then true else false
 				end,
 			},
 		}
+
+		return chip
 	end
 
 	local function createItem(self, lineData)
@@ -422,6 +480,7 @@ function Members.new(_K)
 		}
 
 		local addButton
+
 		addButton = UI.new "Button" {
 			ActiveSound = false,
 			Icon = UI.Theme.Image.Add,
@@ -431,6 +490,7 @@ function Members.new(_K)
 			},
 			Size = UDim2.new(1, 0, 1, 0),
 			SizeConstraint = Enum.SizeConstraint.RelativeYY,
+
 			Visible = function()
 				local _rank = _K.client.rank()
 				return _K.Registry.commands.role.LocalPlayerAuthorized
@@ -441,29 +501,48 @@ function Members.new(_K)
 				ensureRoleMenu()
 				target(item.target:peek(), true)
 				UI.flush()
+
 				local count = 0
+
 				for _, child in roleMenu._content:GetChildren() do
 					if child:IsA("TextButton") and child.Visible then
 						count += 1
 					end
 				end
+
 				local size = itemSize:peek()
 				roleMenu._instance.Size = UDim2.fromOffset(size.X.Offset, math.min(count, 7.5) * size.Y.Offset)
 				roleMenu.Adornee(addButton._instance, true)
 				UI.toggleState(roleMenu.Visible, "floating")
+
 				local sound = if UI.raw(roleMenu.Visible) then UI.Sound.Hover03 else UI.Sound.Hover01
 				sound:Play()
 			end,
 		}
-		UI.new "Tooltip" { Parent = addButton, Text = "Add Role", Hovering = addButton._hovering }
-		UI.edit(addButton._instance.UICorner)({ CornerRadius = UI.Theme.CornerPadded })
+
+		UI.new "Tooltip" {
+			Parent = addButton,
+			Text = "Add Role",
+			Hovering = addButton._hovering,
+		}
+
+		UI.edit(addButton._instance.UICorner)({
+			CornerRadius = UI.Theme.CornerPadded,
+		})
 
 		item._instance = UI.new "Frame" {
 			BackgroundTransparency = 1,
 			Size = self.ItemSize,
 
-			UI.padding { bottom = UI.Theme.Padding },
-			UI.list { direction = "x", gap = UI.Theme.Padding, verticalAlign = "center" },
+			UI.padding {
+				bottom = UI.Theme.Padding,
+			},
+
+			UI.list {
+				direction = "x",
+				gap = UI.Theme.Padding,
+				verticalAlign = "center",
+			},
 
 			UI.new "ImageLabel" {
 				BackgroundTransparency = UI.Theme.TransparencyHeavy,
@@ -498,12 +577,20 @@ function Members.new(_K)
 				CanvasSize = UDim2.new(),
 				Size = UDim2.new(0, 0, 1, 0),
 				ScrollBarThickness = 0,
+
 				UI.flex("shrink"),
-				UI.list { direction = "x", gap = UI.Theme.Padding, verticalAlign = "center" },
+
+				UI.list {
+					direction = "x",
+					gap = UI.Theme.Padding,
+					verticalAlign = "center",
+				},
+
 				UI.forValue(item.roles, function(index, roleId)
 					return roleChip(index, roleId, item)
 				end),
 			},
+
 			addButton,
 		}
 
@@ -514,26 +601,32 @@ function Members.new(_K)
 		if not a ~= not b then
 			return true
 		end
+
 		if a and b then
 			if #a ~= #b then
 				return true
 			end
+
 			for k, v in a do
 				if b[k] ~= v then
 					return true
 				end
 			end
 		end
+
 		return false
 	end
 
 	local function renderItem(self, itemData, lineData)
 		local member = _K.Data.members[lineData]
+
 		if member and member.renderText then
 			local instance = itemData._instance
 			instance.TextLabel.Text = member.renderText
 			instance.ImageLabel.Image = `rbxthumb://type=AvatarHeadShot&id={member.userId}&w=48&h=48`
+
 			itemData.target:set(member)
+
 			if isDifferent(itemData.roles:peek(), member.roles) then
 				itemData.roles:set(if member.roles then table.clone(member.roles) else {})
 			end
@@ -555,8 +648,8 @@ function Members.new(_K)
 		Parent = scroller,
 		Name = "FilterInput",
 		LayoutOrder = -1,
-
 		BackgroundTransparency = 1,
+
 		Size = function()
 			return UDim2.new(0, 0, 0, UI.Theme.FontSize() + UI.Theme.PaddingDouble().Offset)
 		end,
@@ -565,7 +658,11 @@ function Members.new(_K)
 			direction = "x",
 			gap = UI.Theme.PaddingWithStroke,
 		},
-		UI.edit(scroller._input)({ UI.flex("fill") }),
+
+		UI.edit(scroller._input)({
+			UI.flex("fill"),
+		}),
+
 		newMemberButton,
 	}
 
@@ -576,8 +673,10 @@ function Members.new(_K)
 
 		if member.roles then
 			local roles = {}
+
 			for _, roleId in member.roles do
 				local role = _K.Data.roles[roleId]
+
 				if role then
 					table.insert(roles, role.name)
 				end
@@ -598,10 +697,11 @@ function Members.new(_K)
 		self._filter = filter
 
 		local noFilter = string.find(self._filter, "^%s*$")
-
 		local new = {}
+
 		for _, userId in list do
 			local member = _K.Data.members[userId]
+
 			if not member then
 				continue
 			end
@@ -620,16 +720,20 @@ function Members.new(_K)
 				table.insert(new, userId)
 			else
 				local filterFound = string.find(member.filterText, filter, 1, true)
+
 				if filterFound then
 					local pre = escape(string.sub(member.rawText, 1, filterFound - 1))
 					local query = escape(string.sub(member.rawText, filterFound, filterFound + #filter - 1))
 					local post = escape(string.sub(member.rawText, filterFound + #filter))
+
 					member.renderText =
 						`<font transparency="0.5">{pre}</font><b>{query}</b><font transparency="0.5">{post}</font>`
+
 					table.insert(new, userId)
 				end
 			end
 		end
+
 		return new
 	end
 
