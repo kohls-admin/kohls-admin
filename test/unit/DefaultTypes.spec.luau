@@ -1083,6 +1083,160 @@ describe("DefaultTypes · Tool", function()
 		sert.eq(swordPayloads[1].player, swordAdmin)
 		sert.eq(swordPayloads[1].data, { { Name = "Sword" } })
 	end)
+
+	test(
+		"enforces _K_Roles and KohlRoles restrictions with admin/creator bypass, prefix fallback, and role sync",
+		function()
+			local h, _K, Argument = newMountedK()
+			local toolType = _K.Registry.types.tool
+
+			_K.Data.creatorId = 900
+			local vipUser = h.env:addPlayer(10, "VipUser")
+			local modUser = h.env:addPlayer(20, "ModUser")
+			local fullAdminUser = h.env:addPlayer(30, "FullAdminUser")
+			local creatorUser = h.env:addPlayer(900, "CreatorUser")
+			local freeUser = h.env:addPlayer(40, "FreeUser")
+			_K.Auth.userRoleAdd(10, "vip")
+			_K.Auth.userRoleAdd(20, "mod")
+			_K.Auth.userRoleAdd(30, "creator")
+
+			-- Restricted tool alphabetically before unrestricted prefix sibling ("Sword" < "SwordBow")
+			local vipSword = h.env.Instance.new("Tool")
+			vipSword.Name = "Sword"
+			vipSword:SetAttribute("_K_Roles", "VIP")
+			vipSword.Parent = _K.Service.ServerStorage
+
+			local openSwordBow = h.env.Instance.new("Tool")
+			openSwordBow.Name = "SwordBow"
+			openSwordBow.Parent = _K.Service.ServerStorage
+
+			-- Legacy KohlRoles fallback attribute
+			local modHammer = h.env.Instance.new("Tool")
+			modHammer.Name = "ModHammer"
+			modHammer:SetAttribute("KohlRoles", "mod")
+			modHammer.Parent = _K.Service.ServerStorage
+
+			-- Everyone restricted tool
+			local publicWand = h.env.Instance.new("Tool")
+			publicWand.Name = "PublicWand"
+			publicWand:SetAttribute("_K_Roles", "everyone")
+			publicWand.Parent = _K.Service.ServerStorage
+
+			h.env:step(0.25)
+
+			-- Exact role match: VIP can use Sword, Mod (higher rank, non-admin) cannot
+			local vipArg = Argument.new(makeCommandContext(_K, 10), { type = "tool", name = "Tool" }, 1, "Sword")
+			local okVip, parsedVip = vipArg:prepare()
+			sert.eq(okVip, true)
+			sert.eq(parsedVip, vipSword)
+
+			local modExactArg = Argument.new(makeCommandContext(_K, 20), { type = "tool", name = "Tool" }, 1, "Sword")
+			local okModExact, errModExact = modExactArg:prepare()
+			sert.eq(okModExact, false)
+			sert.eq(errModExact.message, "You do not have access to this tool")
+
+			-- Prefix shadowing: "sw" for Mod skips restricted "Sword" and resolves unrestricted "SwordBow"
+			local modPrefixArg = Argument.new(makeCommandContext(_K, 20), { type = "tool", name = "Tool" }, 1, "sw")
+			local okModPrefix, parsedModPrefix = modPrefixArg:prepare()
+			sert.eq(okModPrefix, true)
+			sert.eq(parsedModPrefix, openSwordBow)
+
+			-- Admin permission & Creator bypass restrictions
+			local adminArg = Argument.new(makeCommandContext(_K, 30), { type = "tool", name = "Tool" }, 1, "Sword")
+			local okAdmin, parsedAdmin = adminArg:prepare()
+			sert.eq(okAdmin, true)
+			sert.eq(parsedAdmin, vipSword)
+
+			local creatorArg =
+				Argument.new(makeCommandContext(_K, 900), { type = "tool", name = "Tool" }, 1, "ModHammer")
+			local okCreator, parsedCreator = creatorArg:prepare()
+			sert.eq(okCreator, true)
+			sert.eq(parsedCreator, modHammer)
+
+			-- KohlRoles fallback allows mod, blocks vip
+			local modHammerArg =
+				Argument.new(makeCommandContext(_K, 20), { type = "tool", name = "Tool" }, 1, "ModHammer")
+			local okModHammer, parsedModHammer = modHammerArg:prepare()
+			sert.eq(okModHammer, true)
+			sert.eq(parsedModHammer, modHammer)
+
+			local vipHammerArg =
+				Argument.new(makeCommandContext(_K, 10), { type = "tool", name = "Tool" }, 1, "ModHammer")
+			local okVipHammer = vipHammerArg:prepare()
+			sert.eq(okVipHammer, false)
+
+			-- "everyone" and freeAdmin support
+			local freePublicArg =
+				Argument.new(makeCommandContext(_K, 40), { type = "tool", name = "Tool" }, 1, "PublicWand")
+			local okFreePublic, parsedFreePublic = freePublicArg:prepare()
+			sert.eq(okFreePublic, true)
+			sert.eq(parsedFreePublic, publicWand)
+
+			local freeVipBlocked =
+				Argument.new(makeCommandContext(_K, 40), { type = "tool", name = "Tool" }, 1, "Sword")
+			sert.eq((freeVipBlocked:prepare()), false)
+
+			_K.Data.settings.freeAdmin = { "vip" }
+			local freeVipAllowed =
+				Argument.new(makeCommandContext(_K, 40), { type = "tool", name = "Tool" }, 1, "Sword")
+			local okFreeVip, parsedFreeVip = freeVipAllowed:prepare()
+			sert.eq(okFreeVip, true)
+			sert.eq(parsedFreeVip, vipSword)
+			_K.Data.settings.freeAdmin = nil
+
+			-- "all" only includes tools the caller can access
+			local modAllArg = Argument.new(makeCommandContext(_K, 20), { type = "tools", name = "Tools" }, 1, "all")
+			local okModAll, parsedModAll = modAllArg:prepare()
+			sert.eq(okModAll, true)
+			sert.eq(table.find(parsedModAll, vipSword), nil)
+			sert.eq(table.find(parsedModAll, openSwordBow) ~= nil, true)
+			sert.eq(table.find(parsedModAll, modHammer) ~= nil, true)
+			sert.eq(table.find(parsedModAll, publicWand) ~= nil, true)
+
+			-- Server suggestions respect restrictions
+			local modSugs = toolType.suggestions("", 20)
+			sert.eq(table.find(modSugs, "Sword"), nil)
+			sert.eq(table.find(modSugs, "ModHammer") ~= nil, true)
+
+			-- Role add/remove re-syncs filtered Remote.Tools payloads (and clears when losing tools command)
+			local synced: { any } = {}
+			local spyFire = sert.spy(_K.Remote.Tools, "Fire", function(_self, player, data)
+				table.insert(synced, { player = player, data = data })
+			end)
+
+			_K.Auth.userRoleAdd(20, "vip")
+			sert.eq(#synced >= 1, true)
+			local afterAdd = synced[#synced]
+			sert.eq(afterAdd.player, modUser)
+			local namesAfterAdd = {}
+			for _, entry in afterAdd.data do
+				table.insert(namesAfterAdd, entry.Name)
+			end
+			sert.eq(table.find(namesAfterAdd, "Sword") ~= nil, true)
+			sert.eq(table.find(namesAfterAdd, "ModHammer") ~= nil, true)
+
+			table.clear(synced)
+			_K.Auth.userRoleRemove(20, "vip")
+			sert.eq(#synced >= 1, true)
+			local afterRemoveVip = synced[#synced]
+			sert.eq(afterRemoveVip.player, modUser)
+			local namesAfterRemoveVip = {}
+			for _, entry in afterRemoveVip.data do
+				table.insert(namesAfterRemoveVip, entry.Name)
+			end
+			sert.eq(table.find(namesAfterRemoveVip, "Sword"), nil)
+			sert.eq(table.find(namesAfterRemoveVip, "ModHammer") ~= nil, true)
+
+			table.clear(synced)
+			_K.Auth.userRoleRemove(20, "mod")
+			sert.eq(#synced >= 1, true)
+			sert.eq(synced[#synced].player, modUser)
+			sert.eq(synced[#synced].data, {})
+
+			spyFire:restore()
+			local _ = { vipUser, fullAdminUser, creatorUser, freeUser }
+		end
+	)
 end)
 
 describe("DefaultTypes · Command", function()

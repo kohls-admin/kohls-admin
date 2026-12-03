@@ -327,6 +327,18 @@ function Members.new(_K)
 			) and _K.Registry.commands.unrole.LocalPlayerAuthorized
 		end)
 
+		local chip = UI.new "Frame" {
+			LayoutOrder = index,
+			AutomaticSize = Enum.AutomaticSize.X,
+			BackgroundColor3 = color,
+			BackgroundTransparency = 0.75,
+			Size = UDim2.new(0, 0, 1, 0),
+		}
+		local chipHovering = UI.Interact.hover(chip, { within = true })
+		local showRemove = UI.computed(function()
+			return canRemove() and (chipHovering() or UI.Touch)
+		end)
+
 		local button = UI.new "Button" {
 			BackgroundTransparency = 1,
 			Size = UDim2.new(1, 0, 1, 0),
@@ -337,19 +349,19 @@ function Members.new(_K)
 				Size = UDim2.fromScale(0.5, 0.5),
 			},
 			Text = "",
-			Visible = canRemove,
+			Visible = showRemove,
 
 			Activated = function()
-				if
-					(_K.client.rank:peek() > role._rank or _K.creatorId == _K.LocalPlayer.UserId)
-					and _K.Registry.commands.unrole.LocalPlayerAuthorized
-				then
+				if canRemove:peek() then
 					local member = item.target:peek()
-					local target = member.name or member.userId
+					if not member then
+						return
+					end
+					local target = tostring(member.name or member.userId)
 					if string.find(target, "%s") then
 						target = `"{target}"`
 					end
-					local cmd = `{_K.getCommandPrefix()}unrole {target} {roleId}`
+					local cmd = `{_K.getCommandPrefix()}unrole {target} {resolved}`
 					_K.Process.runCommands(_K, _K.LocalPlayer.UserId, cmd)
 				end
 			end,
@@ -359,19 +371,14 @@ function Members.new(_K)
 
 		UI.edit(button._instance.UICorner)({ CornerRadius = roleRemoveCornerRadius })
 
-		return UI.new "Frame" {
-			__CLEAN = { button, tooltip, canRemove },
-			LayoutOrder = index,
-			AutomaticSize = Enum.AutomaticSize.X,
-			BackgroundColor3 = color,
-			BackgroundTransparency = 0.75,
-			Size = UDim2.new(0, 0, 1, 0),
+		UI.edit(chip)({
+			__CLEAN = { button, tooltip, canRemove, chipHovering, showRemove },
 
 			UI.corner(UI.Theme.CornerPadded),
 
 			UI.padding {
 				left = function()
-					return if canRemove() then UI.Theme.PaddingHalf() else UI.Theme.Padding()
+					return if showRemove() then UI.Theme.PaddingHalf() else UI.Theme.Padding()
 				end,
 				right = UI.Theme.Padding,
 				y = UI.Theme.PaddingHalf,
@@ -412,7 +419,8 @@ function Members.new(_K)
 					return if member and member.persist and table.find(member.persist, roleId) then true else false
 				end,
 			},
-		}
+		})
+		return chip
 	end
 
 	local function createItem(self, lineData)

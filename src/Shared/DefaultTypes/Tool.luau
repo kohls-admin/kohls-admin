@@ -1,38 +1,163 @@
 local _K
 local tools = {}
 
-local typeTool = {
-	validate = function(input: string, from: number): (boolean, string?)
-		local query = string.lower(input)
-		for _, tool in tools do
-			if string.find(string.lower(tool.Name), query, 1, true) == 1 then
+local function getFromUserId(argument: any): number?
+	if type(argument) == "number" then
+		return argument
+	end
+	if type(argument) == "table" and argument.command then
+		return argument.command.from
+	end
+	return nil
+end
+
+local function getRestrictedRoles(tool: Tool | HopperBin): ({ string }, boolean)
+	local value = tool:GetAttribute("_K_Roles")
+	if value == nil then
+		value = tool:GetAttribute("KohlRoles")
+	end
+	if type(value) ~= "string" or not string.find(value, "%S") then
+		return {}, false
+	end
+
+	local roles = {}
+	for token in string.gmatch(value, "[^,]+") do
+		local trimmed = string.match(token, "^%s*(.-)%s*$")
+		if not trimmed or trimmed == "" then
+			continue
+		end
+		local resolved = _K.Auth.resolveRoleId(trimmed, true)
+		if resolved then
+			if not table.find(roles, resolved) then
+				table.insert(roles, resolved)
+			end
+			continue
+		end
+		local lowered = string.lower(trimmed)
+		for roleId, role in _K.Data.roles do
+			if string.lower(roleId) == lowered or (role.name and string.lower(role.name) == lowered) then
+				if not table.find(roles, roleId) then
+					table.insert(roles, roleId)
+				end
+				break
+			end
+		end
+	end
+	return roles, true
+end
+
+local function canUseTool(userId: number, tool: Tool | HopperBin): boolean
+	local roles, restricted = getRestrictedRoles(tool)
+	if not restricted then
+		return true
+	end
+	if _K.Auth.hasPermission(userId, "admin") then
+		return true
+	end
+	if table.find(roles, "everyone") then
+		return true
+	end
+	local member = _K.Data.members[tostring(userId)]
+	if member and member.roles then
+		for _, roleId in member.roles do
+			local resolved = _K.Auth.resolveRoleId(roleId, true) or roleId
+			if table.find(roles, resolved) then
 				return true
 			end
 		end
-		return false, "Invalid tool"
-	end,
-	parse = function(input: string, from: number): Tool
+	end
+	local freeAdmin = _K.Data.settings and _K.Data.settings.freeAdmin
+	if freeAdmin then
+		for _, roleId in freeAdmin do
+			local resolved = _K.Auth.resolveRoleId(roleId, true) or roleId
+			if table.find(roles, resolved) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local typeTool = {
+	validate = function(input: string, argument: any): (boolean, string?)
 		local query = string.lower(input)
+		local from = if _K.IsServer then getFromUserId(argument) else nil
 		for _, tool in tools do
 			if string.lower(tool.Name) == query then
+				if from ~= nil and not canUseTool(from, tool) then
+					return false, "You do not have access to this tool"
+				end
+				return true
+			end
+		end
+		local blocked = false
+		for _, tool in tools do
+			if string.find(string.lower(tool.Name), query, 1, true) == 1 then
+				if from ~= nil and not canUseTool(from, tool) then
+					blocked = true
+					continue
+				end
+				return true
+			end
+		end
+		if blocked then
+			return false, "You do not have access to this tool"
+		end
+		return false, "Invalid tool"
+	end,
+	parse = function(input: string, argument: any): Tool | HopperBin
+		local query = string.lower(input)
+		local from = if _K.IsServer then getFromUserId(argument) else nil
+		for _, tool in tools do
+			if string.lower(tool.Name) == query then
+				if from ~= nil and not canUseTool(from, tool) then
+					error("You do not have access to this tool")
+				end
 				return tool
 			end
 		end
+		local blocked = false
 		for _, tool in tools do
 			if string.find(string.lower(tool.Name), query, 1, true) == 1 then
+				if from ~= nil and not canUseTool(from, tool) then
+					blocked = true
+					continue
+				end
 				return tool
 			end
+		end
+		if blocked then
+			error("You do not have access to this tool")
 		end
 		error("Invalid tool value")
 	end,
 	suggestions = function(text: string, from: number)
+		if _K.IsServer then
+			local available = {}
+			for _, tool in tools do
+				if canUseTool(from, tool) then
+					table.insert(available, tool)
+				end
+			end
+			return _K.Util.Suggest.new(available)
+		end
 		return _K.Util.Suggest.new(tools)
 	end,
 	prefixes = { ["^all$"] = "allTools" },
 }
 
-local function allParse()
-	return #tools > 0 and tools, "No valid tool found"
+local function allParse(_, argument: any)
+	local from = if _K.IsServer then getFromUserId(argument) else nil
+	local available = tools
+	if from ~= nil then
+		available = {}
+		for _, tool in tools do
+			if canUseTool(from, tool) then
+				table.insert(available, tool)
+			end
+		end
+	end
+	return #available > 0 and available, "No valid tool found"
 end
 
 local typeAllTools = {
@@ -87,13 +212,37 @@ return function(context)
 		registerSource(_K.Service.ServerStorage)
 		registerSource(_K.Service.StarterPack)
 
-		local _ = _K.Remote.Tools:Connect(function(player)
-			if _K.Auth.hasCommand(player.UserId, "tools") then
-				local toolData = table.create(#tools)
-				for i, tool in tools do
-					toolData[i] = { Name = tool.Name }
+		local function getToolData(player: Player)
+			local toolData = {}
+			for _, tool in tools do
+				if canUseTool(player.UserId, tool) then
+					table.insert(toolData, { Name = tool.Name })
 				end
-				_K.Remote.Tools:Fire(player, toolData)
+			end
+			return toolData
+		end
+
+		local function syncTools(player: Player, clearIfUnauthorized: boolean?)
+			if _K.Auth.hasCommand(player.UserId, "tools") then
+				_K.Remote.Tools:Fire(player, getToolData(player))
+			elseif clearIfUnauthorized then
+				_K.Remote.Tools:Fire(player, {})
+			end
+		end
+
+		local _ = _K.Remote.Tools:Connect(function(player)
+			syncTools(player)
+		end)
+		local _roleAdded = _K.Hook.roleAdded:Connect(function(userId: number)
+			local player = _K.Service.Players:GetPlayerByUserId(userId)
+			if player then
+				syncTools(player)
+			end
+		end)
+		local _roleRemoved = _K.Hook.roleRemoved:Connect(function(userId: number)
+			local player = _K.Service.Players:GetPlayerByUserId(userId)
+			if player then
+				syncTools(player, true)
 			end
 		end)
 
@@ -101,14 +250,8 @@ return function(context)
 			if not _K.ready then
 				_K.Hook.init:Wait()
 			end
-			local toolData = table.create(#tools)
-			for i, tool in tools do
-				toolData[i] = { Name = tool.Name }
-			end
 			for _, player in _K.Service.Players:GetPlayers() do
-				if _K.Auth.hasCommand(player.UserId, "tools") then
-					_K.Remote.Tools:Fire(player, toolData)
-				end
+				syncTools(player)
 			end
 		end)
 	else -- Client
