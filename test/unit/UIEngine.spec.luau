@@ -1559,6 +1559,111 @@ describe("Client and UI · Tabs & UI.edit regressions", function()
 		tabsComp:Destroy()
 	end)
 
+	test(
+		"Tabs keeps inactive pages parented with Visible=false and Select Lazy builds options on first open",
+		function()
+			local world, _, UI = newClientEnvUI()
+			local page1 = UI.new "Frame" { Name = "Page1" }
+			local page2 = UI.new "Frame" { Name = "Page2" }
+			local tabsComp = UI.new "Tabs" {
+				Parent = UI.LayerDefault,
+				CurrentPage = page1,
+				Tabs = { { page1 }, { page2 } },
+			}
+			local c1 = tabsComp._containerCache[page1]
+			local c2 = tabsComp._containerCache[page2]
+			sert.eq(page1.Parent, c1)
+			sert.eq(page1.Visible, true)
+			sert.eq(page2.Parent, c2)
+			sert.eq(page2.Visible, false)
+
+			local parentChanges = 0
+			page1:GetPropertyChangedSignal("Parent"):Connect(function()
+				parentChanges += 1
+			end)
+			page2:GetPropertyChangedSignal("Parent"):Connect(function()
+				parentChanges += 1
+			end)
+
+			tabsComp._pages:JumpTo(c2)
+			world:step()
+			sert.eq(page1.Parent, c1)
+			sert.eq(page1.Visible, false)
+			sert.eq(page2.Parent, c2)
+			sert.eq(page2.Visible, true)
+
+			tabsComp._pages:JumpTo(c1)
+			world:step()
+			sert.eq(page1.Parent, c1)
+			sert.eq(page1.Visible, true)
+			sert.eq(page2.Parent, c2)
+			sert.eq(page2.Visible, false)
+			sert.eq(parentChanges, 0)
+
+			-- Detached (popped-out) page stays visible when switching tabs in Tabs
+			local externalWindow = UI.new "Frame" { Name = "ExternalWindow", Parent = UI.LayerDefault }
+			page1.Parent = externalWindow
+			page1.Visible = true
+			tabsComp._pages:JumpTo(c2)
+			world:step()
+			sert.eq(page1.Parent, externalWindow)
+			sert.eq(page1.Visible, true)
+			sert.eq(page2.Visible, true)
+			externalWindow:Destroy()
+			tabsComp:Destroy()
+
+			-- Select with Lazy=true builds option buttons on first menu open, never sets NaN CanvasPosition, and survives repeated toggles
+			local lazySel = UI.new "Select" {
+				Parent = UI.LayerDefault,
+				Lazy = true,
+				Value = "Choice A",
+				Choices = { "Choice A", "Choice B", "Choice C" },
+			}
+			sert.eq(lazySel.menu._content:FindFirstChild("Choice B"), nil)
+			lazySel.menu.Visible(true)
+			UI.flush()
+			world:step()
+			local canvasY = lazySel.menu._content.CanvasPosition.Y
+			sert.eq(canvasY == canvasY, true) -- not NaN when AbsoluteSize.Y == 0
+			sert.eq(lazySel.menu._content:FindFirstChild("Choice B") ~= nil, true)
+			lazySel.menu.Visible(false)
+			UI.flush()
+			lazySel.menu.Visible(true)
+			UI.flush()
+			sert.eq(lazySel.menu._content:FindFirstChild("Choice B") ~= nil, true)
+			lazySel:Destroy()
+
+			-- UI.batch defers intermediate flushes (including UI.flush()) until exit and skips flush on error
+			local count = UI.signal(0)
+			local seen = {}
+			local eff = UI.effect(function()
+				table.insert(seen, count())
+			end)
+			UI.flush()
+			UI.batch(function()
+				local f = UI.new "Frame" { Parent = UI.LayerDefault }
+				count(1)
+				UI.flush()
+				count(2)
+				sert.eq(#seen, 1)
+				f:Destroy()
+			end)
+			sert.eq(seen[#seen], 2)
+
+			local beforeErr = #seen
+			local ok, err = pcall(UI.batch, function()
+				count(3)
+				error("batch boom")
+			end)
+			sert.eq(ok, false)
+			sert.eq(string.find(tostring(err), "batch boom", 1, true) ~= nil, true)
+			sert.eq(#seen, beforeErr)
+			UI.flush()
+			sert.eq(seen[#seen], 3)
+			UI.dispose(eff)
+		end
+	)
+
 	test("UI.edit leaves a Find selection passed as a child untouched", function()
 		local world, _, UI = newClientEnvUI()
 		local host = UI.new "Frame" {
@@ -2141,6 +2246,42 @@ describe("Client and UI · Slider & Window Regressions", function()
 			btnXY._instance:Destroy()
 		end
 	)
+
+	test("Select Lazy = true defers option build and scrollSelectedIntoView on first Header click", function()
+		local world, env, UI = newClientEnvUI()
+		local choices = { "Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta", "Theta", "Iota" }
+		local sel = UI.new "Select" {
+			Parent = UI.LayerDefault,
+			Lazy = true,
+			Choices = choices,
+			Value = "Theta",
+		}
+		UI.flush()
+		sert.eq(sel.menu.Visible:peek(), false)
+		sert.eq(sel.menu._content:FindFirstChild("Theta"), nil)
+
+		-- Open via Header.Activated so menuVisibleEffect owns ensureChoicesBuilt() and defers scroll
+		local headerBtn = sel._instance:FindFirstChild("Header") :: TextButton
+		sert.ok(headerBtn)
+		headerBtn.Activated:Fire()
+		UI.flush()
+		sert.eq(sel.menu.Visible:peek(), true)
+
+		local thetaBtn = sel.menu._content:FindFirstChild("Theta") :: GuiObject
+		sert.ok(thetaBtn)
+		env:setAbsolute(sel.menu._content, Vector2.new(120, 100), Vector2.new(0, 0))
+		env:setAbsolute(thetaBtn, Vector2.new(120, 24), Vector2.new(0, 200))
+		-- Deferred scroll runs on the next scheduler step (after layout resolves)
+		world:step()
+		sert.eq(sel.menu._content.CanvasPosition.Y > 0, true)
+
+		-- Second Header click closes cleanly
+		headerBtn.Activated:Fire()
+		UI.flush()
+		sert.eq(sel.menu.Visible:peek(), false)
+
+		sel._instance:Destroy()
+	end)
 end)
 
 do

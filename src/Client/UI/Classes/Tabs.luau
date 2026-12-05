@@ -156,9 +156,15 @@ function Class.new(properties: Properties?)
 		if not page then
 			return
 		end
+		local prevPage = self.CurrentPage:peek()
+		if prevPage and prevPage ~= page and prevPage.Parent == containerCache[prevPage] then
+			prevPage.Visible = false
+		end
 		self.CurrentPage(page)
+		if page.Parent ~= container then
+			page.Parent = container
+		end
 		page.Visible = true
-		page.Parent = container
 	end)
 	table.insert(cleanup, pageEnterConn)
 
@@ -168,8 +174,7 @@ function Class.new(properties: Properties?)
 			return
 		end
 		task.defer(function()
-			if pages.CurrentPage ~= container then
-				page.Parent = nil
+			if pages.CurrentPage ~= container and page.Parent == container then
 				page.Visible = false
 			end
 		end)
@@ -226,7 +231,9 @@ function Class.new(properties: Properties?)
 		local container = containerCache[page]
 		if container then
 			task.defer(function()
-				page.Parent = if self.CurrentPage:peek() == page then container else nil
+				local isCurrent = self.CurrentPage:peek() == page
+				page.Visible = isCurrent
+				page.Parent = container
 			end)
 		end
 	end
@@ -267,8 +274,10 @@ function Class.new(properties: Properties?)
 		pageCache[container] = page
 		containerCache[page] = container
 
-		if self.CurrentPage:peek() == page then
-			page.Parent = container
+		local isCurrent = self.CurrentPage:peek() == page
+		page.Visible = isCurrent
+		page.Parent = container
+		if isCurrent then
 			pages:JumpTo(container)
 		end
 

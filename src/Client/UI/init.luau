@@ -201,6 +201,33 @@ export type ActiveStateType = "hover" | "floating" | "dialog"
 
 UI._activeState = {}
 
+local batchDepth = 0
+local function maybeFlush()
+	if batchDepth == 0 and not Flux.isReactive() then
+		Flux.flush()
+	end
+end
+
+--- Flushes pending reactive updates unless inside a `UI.batch`.
+function UI.flush()
+	if batchDepth == 0 then
+		Flux.flush()
+	end
+end
+
+--- Defers intermediate `Flux.flush()` calls from `UI.new`/`UI.edit` until `fn` finishes.
+--- Do not yield inside `fn`.
+function UI.batch<T>(fn: () -> T): T
+	batchDepth += 1
+	local ok, result = pcall(fn)
+	batchDepth -= 1
+	if not ok then
+		error(result, 0)
+	end
+	maybeFlush()
+	return result
+end
+
 --- A generalized function to handle activation/deactivation of both floating and hover states
 function UI.activateState(activeState: any, stateType: ActiveStateType)
 	if not Flux.isNode(activeState) then
@@ -218,9 +245,7 @@ function UI.activateState(activeState: any, stateType: ActiveStateType)
 
 	local state: any = activeState
 	state(true)
-	if not Flux.isReactive() then
-		Flux.flush()
-	end
+	maybeFlush()
 end
 
 --- A generalized function to deactivate both floating and hover states
@@ -237,9 +262,7 @@ function UI.deactivateState(activeState: any, stateType: ActiveStateType)
 
 	local state: any = activeState
 	state(false)
-	if not Flux.isReactive() then
-		Flux.flush()
-	end
+	maybeFlush()
 end
 
 --- A generalized function to toggle both floating and hover states
@@ -260,9 +283,7 @@ function UI.clearState(stateType: ActiveStateType)
 	if Flux.isNode(activeState) then
 		activeState(false)
 		UI._activeState[stateType] = nil
-		if not Flux.isReactive() then
-			Flux.flush()
-		end
+		maybeFlush()
 	end
 end
 
@@ -339,9 +360,7 @@ function UI.textWidth(getRequests: () -> { TextRequest }): (Flux.Node<number>, F
 				end
 			end
 			width:set(math.ceil(maxWidth))
-			if not Flux.isReactive() then
-				Flux.flush()
-			end
+			maybeFlush()
 		end)
 	end)
 	measure:onDestroy(function()
@@ -504,9 +523,7 @@ function UI.edit(new: Instance | Dict<any>)
 		if contentChildren then
 			Flux.edit(contentParent)(contentChildren)
 		end
-		if not Flux.isReactive() then
-			Flux.flush()
-		end
+		maybeFlush()
 		return new
 	end
 end
@@ -562,9 +579,7 @@ setmetatable(constructors, {
 					properties.Parent = parent._content or parent._instance
 				end
 				local instance = construct(properties)
-				if not Flux.isReactive() then
-					Flux.flush()
-				end
+				maybeFlush()
 				return instance
 			end
 		end

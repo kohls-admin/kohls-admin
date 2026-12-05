@@ -10,6 +10,7 @@ local DEFAULT = {
 	Value = "Default",
 	Choices = { "Default", "Choice A", "Choice B", "Choice C" },
 	FontFace = UI.Theme.Font,
+	Lazy = false,
 }
 
 type Properties = typeof(DEFAULT) & Frame
@@ -196,22 +197,55 @@ function Class.new(properties: Properties?)
 		return choiceButton
 	end
 
-	local choicesNode = UI.forIndex(self.Choices, function(i, choiceSignal)
-		local option = createOption(i, choiceSignal)
-		UI.cleanup(option)
-		return option._instance
-	end)
 	table.insert(cleanup, headerButton)
-	table.insert(cleanup, choicesNode)
-	UI.edit(self.menu._content)({ choicesNode })
+	local choicesBuilt = false
+	local function ensureChoicesBuilt(): boolean
+		if choicesBuilt then
+			return false
+		end
+		choicesBuilt = true
+		UI.withOwner(nil, function()
+			UI.untrack(function()
+				UI.batch(function()
+					local choicesNode = UI.forIndex(self.Choices, function(i, choiceSignal)
+						local option = createOption(i, choiceSignal)
+						UI.cleanup(option)
+						return option._instance
+					end)
+					table.insert(cleanup, choicesNode)
+					UI.edit(self.menu._content)({ choicesNode })
+				end)
+			end)
+		end)
+		return true
+	end
+	if not self.Lazy:peek() then
+		ensureChoicesBuilt()
+	end
+
+	local function scrollSelectedIntoView()
+		if not (selectedButton and selectedButton.Parent and self.menu.Visible:peek()) then
+			return
+		end
+		local buttonHeight = selectedButton.AbsoluteSize.Y
+		if buttonHeight <= 0 then
+			return
+		end
+		local buttonPosition = selectedButton.AbsolutePosition.Y + self.menu._content.CanvasPosition.Y
+		local offset = math.round((self.menu._content.AbsoluteSize.Y / 2) / buttonHeight) * buttonHeight
+		self.menu._content.CanvasPosition =
+			Vector2.new(0, buttonPosition - self.menu._content.AbsolutePosition.Y - offset)
+	end
 
 	local menuVisibleEffect = UI.effect(UI.on(self.menu.Visible, function(value)
-		if selectedButton and value then
-			local buttonHeight = selectedButton.AbsoluteSize.Y
-			local buttonPosition = selectedButton.AbsolutePosition.Y + self.menu._content.CanvasPosition.Y
-			local offset = math.round((self.menu._content.AbsoluteSize.Y / 2) / buttonHeight) * buttonHeight
-			self.menu._content.CanvasPosition =
-				Vector2.new(0, buttonPosition - self.menu._content.AbsolutePosition.Y - offset)
+		if not value then
+			return
+		end
+		local justBuilt = ensureChoicesBuilt()
+		if justBuilt or not selectedButton or selectedButton.AbsoluteSize.Y <= 0 then
+			task.defer(scrollSelectedIntoView)
+		else
+			scrollSelectedIntoView()
 		end
 	end, true))
 	menuVisibleEffect:get()

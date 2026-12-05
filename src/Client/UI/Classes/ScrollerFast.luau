@@ -163,6 +163,9 @@ end)
 
 function Class:forceRender()
 	if not (self.Enabled:peek() and self._instance.Visible and self._filteredList) then
+		if self.Enabled:peek() and self._filteredList and self._instance and not self._instance.Visible then
+			self._pendingRender = true
+		end
 		return
 	end
 	if self._bustCache then
@@ -318,6 +321,10 @@ function Class.new(properties: Properties?)
 		if not self._scroller then
 			return
 		end
+		if self._instance and not self._instance.Visible then
+			self._pendingRender = true
+			return
+		end
 		UI.clearState("hover")
 
 		local sizeY = self._scroller.AbsoluteWindowSize.Y
@@ -366,6 +373,9 @@ function Class.new(properties: Properties?)
 	} :: ScrollingFrame & { UIFlexItem: UIFlexItem, UIPadding: UIPadding }
 
 	local function updatePadding()
+		if self._instance and not self._instance.Visible then
+			return
+		end
 		scrollBarShown(self._scroller.AbsoluteCanvasSize.Y > self._scroller.AbsoluteWindowSize.Y)
 		if not UI.isReactive() then
 			UI.flush()
@@ -398,6 +408,7 @@ function Class.new(properties: Properties?)
 		if not self._instance.Visible then
 			return
 		end
+		updatePadding()
 		if self._pendingUpdate then
 			self._pendingUpdate = nil
 			updateQueue[self] = true
