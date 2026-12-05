@@ -16,6 +16,7 @@ local credits: Credits = {
 		-- contributors
 		{ Id = 41336494, GitHub = "calculatous" }, -- Calculatous
 		{ Id = 352492, GitHub = "DylWithlt" }, -- DylWithlt
+		{ Id = 11095529532, GitHub = "MarkCrillio" }, -- ev1lmark
 		{ Id = 131233603, GitHub = "GiddG" }, -- Geed
 		{ Id = 35818691, GitHub = "lightofthestars" }, -- greeny
 		{ Id = 201989656, GitHub = "iirealisticdev" }, -- iiRealistic_Dev

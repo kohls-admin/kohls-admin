@@ -1,17 +1,26 @@
 name: Update Credits
 
 on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
   schedule:
     - cron: "0 0 * * 1"
   workflow_dispatch:
   release:
     types: [published]
 
+concurrency:
+  group: update-credits
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
 jobs:
   update:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       # A release checks out its tag; the regenerated module goes to the default branch either way.

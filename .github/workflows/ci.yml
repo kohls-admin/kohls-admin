@@ -73,7 +73,7 @@ jobs:
 
       - name: Update llms.txt
         if: "!startsWith(github.event.head_commit.message || github.event.pull_request.title, 'chore: release')"
-        run: npx --yes luaudocs@latest llms
+        run: npx --yes luaudocs@0.4.0 llms
 
       - name: Commit llms.txt
         if: "(github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && !startsWith(github.event.head_commit.message || github.event.pull_request.title, 'chore: release')"

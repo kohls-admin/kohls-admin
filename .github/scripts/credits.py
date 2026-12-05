@@ -30,11 +30,13 @@ are left out. Roblox: users.roblox.com's batch lookup. Standard library only.
 
 import argparse
 import datetime
+import http.client
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -46,6 +48,7 @@ FIXTURE_FILE = os.path.join(ROOT, "test/unit/CreditsOrder.json")
 REPOS = [
     "kohls-admin/kohls-admin",
     "kohltastrophe/flux",
+    "kohltastrophe/ouro",
     "kohltastrophe/Z",
     "kohls-admin/building-tools",
 ]
@@ -53,6 +56,8 @@ REPOS = [
 USER_AGENT = "kohls-admin-credits"
 # users.roblox.com takes at most 100 ids a request.
 ROBLOX_BATCH = 100
+RETRY_ATTEMPTS = 3
+RETRY_STATUSES = {429, 500, 502, 503, 504}
 
 
 def github_token():
@@ -76,19 +81,39 @@ def request(url, token=None, body=None):
     if body is not None:
         data = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data, headers=headers)
-    with urllib.request.urlopen(req, timeout=30) as response:
-        if response.status == 204:
-            return []
-        return json.load(response)
+    for attempt in range(RETRY_ATTEMPTS):
+        req = urllib.request.Request(url, data=data, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as response:
+                if response.status == 204:
+                    return []
+                return json.load(response)
+        except urllib.error.HTTPError as e:
+            if e.code not in RETRY_STATUSES or attempt + 1 == RETRY_ATTEMPTS:
+                raise
+            retry_after = e.headers.get("Retry-After") if e.headers else None
+            e.close()
+            delay = 2**attempt
+            if e.code in (429, 503) and retry_after is not None:
+                try:
+                    delay = min(max(int(retry_after.strip()), 1), 60)
+                except ValueError:
+                    pass
+            time.sleep(delay)
+            continue
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException):
+            if attempt + 1 == RETRY_ATTEMPTS:
+                raise
+        time.sleep(2**attempt)
 
 
 def pages(url, token):
     """Every item of a paginated GitHub list; nothing for a missing (404) or empty (409) repository."""
+    sep = "&" if "?" in url else "?"
     page = 1
     while True:
         try:
-            batch = request(f"{url}&per_page=100&page={page}", token)
+            batch = request(f"{url}{sep}per_page=100&page={page}", token)
         except urllib.error.HTTPError as e:
             if e.code in (404, 409):
                 print(f"{url.split('?')[0]}: {e.code}, counted as nothing", file=sys.stderr)
@@ -117,6 +142,7 @@ def iso(moment):
 def commit_dates(token, since):
     """GitHub login -> the author dates of their commits since `since` across REPOS (bots and unlinked left out)."""
     dates = {}
+    canonical = {}
     unlinked = 0
     for repo in REPOS:
         url = f"https://api.github.com/repos/{repo}/commits?since={iso(since)}"
@@ -128,7 +154,7 @@ def commit_dates(token, since):
             if is_bot(author):
                 continue
             login = author["login"]
-            key = next((k for k in dates if k.lower() == login.lower()), login)
+            key = canonical.setdefault(login.lower(), login)
             dates.setdefault(key, []).append(item["commit"]["author"]["date"])
     if unlinked:
         print(f"{unlinked} commits in the window aren't linked to a GitHub account (left out)", file=sys.stderr)
@@ -237,9 +263,9 @@ def active(people, recent, names):
     return [person[0] for person in sorted((p for p in people if commits(p) >= ACTIVE_COMMITS), key=key)]
 
 
-def plain(people, recent, names):
+def plain(people, recent, names, active_ids=None):
     """Order.plain: everyone else, by username (case-insensitive), then id; a nameless credit last, by id."""
-    shown = set(active(people, recent, names))
+    shown = set(active(people, recent, names) if active_ids is None else active_ids)
 
     def key(person):
         named = names.get(person[0])
@@ -249,12 +275,17 @@ def plain(people, recent, names):
 
 
 def visible(people, special, recent, names):
-    """What the page shows that this data decides: the active ids in order, the plain list's (id, username) in
-    order, and the special thanks."""
+    """What the page shows that this data decides: active & plain (id, username) in order, and special thanks."""
+    active_ids = active(people, recent, names)
+    plain_ids = plain(people, recent, names, active_ids)
+
+    def entry(user_id):
+        return (user_id, names[user_id][0] if user_id in names else None)
+
     return (
-        active(people, recent, names),
-        [(user_id, names[user_id][0] if user_id in names else None) for user_id in plain(people, recent, names)],
-        special,
+        [entry(user_id) for user_id in active_ids],
+        [entry(user_id) for user_id in plain_ids],
+        entry(special),
     )
 
 
@@ -290,7 +321,7 @@ def render(recent, names):
         "-- generated by .github/scripts/credits.py, do not edit",
         "--[[",
         f"\tThe credits' data: `recent` is each GitHub login's commits in the {WINDOW_DAYS} days before this was generated,",
-        f"\tacross Kohl's Admin, Flux, Z and Building Tools (a credited login with {ACTIVE_COMMITS}+ is active); `names`",
+        f"\tacross Kohl's Admin, Flux, Ouro, Z and Building Tools (a credited login with {ACTIVE_COMMITS}+ is active); `names`",
         "\tis each credited Roblox id's username, display name and verified badge then. Rewritten only when what the",
         "\tpage shows changes, so counts and display names can be older than that.",
         "]]",
@@ -354,28 +385,35 @@ def main():
     now = datetime.datetime.now(datetime.timezone.utc)
     since = now - datetime.timedelta(days=WINDOW_DAYS)
     recent = window(commit_dates(token, since), now)
+    current = committed()
     names = roblox_names(ids)
+    if current is not None:
+        prev_names = current[1]
+        for user_id in ids:
+            if user_id not in names and user_id in prev_names:
+                names[user_id] = prev_names[user_id]
     missing = [user_id for user_id in ids if user_id not in names]
     if missing:
         print(f"Roblox ids with no user: {', '.join(map(str, missing))}", file=sys.stderr)
 
+    totals = commits_of(recent)
     everyone = all_time_logins(token)
     unmapped = sorted((login for key, login in everyone.items() if key not in logins), key=str.lower)
     if unmapped:
         print("GitHub logins with no credit (add `GitHub = \"<login>\"` to their Credits.luau entry):")
         for login in unmapped:
-            print(f"  {login}" + (f" ({recent[login]} in the window)" if login in recent else ""))
+            count = totals.get(lower(login))
+            print(f"  {login}" + (f" ({count} in the window)" if count else ""))
 
-    shown = {user_id for user_id in active(people, recent, names)}
-    print(f"Active contributors ({len(shown)}: {ACTIVE_COMMITS}+ commits since {iso(since)}):")
-    totals = commits_of(recent)
-    for user_id in active(people, recent, names):
-        login = next(login for person_id, login in people if person_id == user_id)
+    active_ids = active(people, recent, names)
+    login_by_id = dict(people)
+    print(f"Active contributors ({len(active_ids)}: {ACTIVE_COMMITS}+ commits since {iso(since)}):")
+    for user_id in active_ids:
+        login = login_by_id[user_id]
         print(f"  {login}: {totals[lower(login)]}")
 
     target = os.path.relpath(TARGET_FILE, ROOT)
     fresh = visible(people, special, recent, names)
-    current = committed()
     changed = current is None or visible(people, special, *current) != fresh
     if changed and current is not None:
         before = visible(people, special, *current)
