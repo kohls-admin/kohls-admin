@@ -15,6 +15,11 @@ if CONFIG then
 	local autoUpdate = CONFIG:GetAttribute("AutoUpdate")
 	if autoUpdate ~= nil then
 		AUTO_UPDATE = autoUpdate
+	else
+		local autoUpdateValue = CONFIG:FindFirstChild("AutoUpdate")
+		if autoUpdateValue and autoUpdateValue:IsA("ValueBase") then
+			AUTO_UPDATE = (autoUpdateValue :: any).Value == true
+		end
 	end
 	local legacy = CONFIG:GetAttribute("Legacy")
 	if legacy ~= nil then
@@ -68,7 +73,15 @@ if not _G.KAU and not shared._K_LOADER_LOADED then
 	end
 	AUTO_UPDATE = AUTO_UPDATE and game.PlaceId ~= DEMO_PLACE
 
-	local localMainModule = script:FindFirstChild(MAIN_MODULE_NAME) or MAIN_MODULE_ID
+	local localMainModule: any = script:FindFirstChild(MAIN_MODULE_NAME) or Package:FindFirstChild(MAIN_MODULE_NAME)
+	if not localMainModule then
+		if not AUTO_UPDATE then
+			warn(
+				`Kohl's Admin AutoUpdate is disabled, but no local {MAIN_MODULE_NAME} was found; falling back to published module`
+			)
+		end
+		localMainModule = MAIN_MODULE_ID
+	end
 	local localTools = script:FindFirstChild("Tools") or Package:FindFirstChild("Tools", true)
 
 	if typeof(localMainModule) == "Instance" and localTools then

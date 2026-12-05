@@ -7,7 +7,9 @@ local UserInputService = game:GetService("UserInputService")
 local Package = script.Parent.Parent
 
 local Flux = require(Package:WaitForChild("Flux"))
-local Retry = require(Package:WaitForChild("Shared"):WaitForChild("Util"):WaitForChild("Retry"))
+local Util = Package:WaitForChild("Shared"):WaitForChild("Util")
+local Color = require(Util:WaitForChild("Color"))
+local Retry = require(Util:WaitForChild("Retry"))
 
 type Dict<T> = { [T]: any }
 type Symbol = { type: "Symbol" }
@@ -390,6 +392,9 @@ function UI.clearActiveStates()
 		UI.clearState(stateType)
 	end
 end
+
+--- Parses a hex string into a [Color3], returning `fallback` (default white) when nil or invalid.
+UI.fromHex = Color.fromHex
 
 --- Gets the luminance of a [Color3]
 UI.getLuminance = Flux.Color.luminance

@@ -176,13 +176,15 @@ local function updateRenderParameters(_K, command)
 	local narrowSpace = " "
 	local thinSpace = " "
 
-	local roleColor = if #roles > 0 then _K.Data.roles[roles[1]].color else UI.Theme.Primary:peek():ToHex()
+	local fallbackColor = UI.Theme.Primary:peek()
+	local roleColor = `#{UI.fromHex(if #roles > 0 then _K.Data.roles[roles[1]].color else nil, fallbackColor):ToHex()}`
 	local roleCircle = `<font color="{roleColor}">●</font>{narrowSpace}`
 	command.roleCircle = roleCircle
 
 	for i, roleId in roles do
 		local role = _K.Data.roles[roleId]
-		roles[i] = `<font color="{role.color}">●</font>{narrowSpace}{string.gsub(role.name, " ", thinSpace)}`
+		local hex = `#{UI.fromHex(role.color, fallbackColor):ToHex()}`
+		roles[i] = `<font color="{hex}">●</font>{narrowSpace}{string.gsub(role.name, " ", thinSpace)}`
 	end
 
 	command.roleText = table.concat(roles, ", ")

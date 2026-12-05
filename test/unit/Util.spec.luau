@@ -1886,6 +1886,22 @@ describe("Util · Color", function()
 			end
 		end
 	end)
+
+	test("fromHex parses valid hex and falls back safely on nil or malformed inputs", function()
+		local Color3 = Harness.globals.Color3
+		local fromHex = Harness.shared():requireUtil().Color.fromHex
+
+		local cyan = fromHex("#00ffff")
+		sert.eq({ cyan.R, cyan.G, cyan.B }, { 0, 1, 1 })
+
+		local defaultFallback = fromHex("not-a-hex")
+		sert.eq({ defaultFallback.R, defaultFallback.G, defaultFallback.B }, { 1, 1, 1 })
+
+		local customFallback = Color3.new(0.25, 0.5, 0.75)
+		sert.eq(fromHex(nil, customFallback), customFallback)
+		sert.eq(fromHex("", customFallback), customFallback)
+		sert.eq(fromHex(123, customFallback), customFallback)
+	end)
 end)
 
 return {}

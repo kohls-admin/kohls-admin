@@ -112,12 +112,13 @@ return function(
 	local badgeLabel
 	if badgeEnabled and badge then
 		local displaySize = UI.property(displayNameLabel, "AbsoluteSize")
+		local badgeColor = UI.fromHex(color)
 		badgeLabel = UI.new "TextLabel" {
 			__CLEAN = { displaySize },
 			AutoLocalize = false,
 			Name = "Badge",
-			BackgroundColor3 = Color3.fromHex(color),
-			TextColor3 = UI.Color.readable(Color3.fromHex(color)),
+			BackgroundColor3 = badgeColor,
+			TextColor3 = UI.Color.readable(badgeColor),
 			Text = `<b>{string.upper(badge)}</b>`,
 			TextSize = function()
 				return UI.Theme.FontSizeLarge() - 8
@@ -147,7 +148,7 @@ return function(
 		-- role badge
 		if badgeLabel then
 			local _rank, role = _K.Auth.getRank(from)
-			local roleColor = if role and role.color then Color3.fromHex(role.color) else Color3.new(1, 1, 1)
+			local roleColor = UI.fromHex(if role then role.color else nil)
 			badgeLabel.BackgroundColor3 = roleColor
 			badgeLabel.Text = `<b>{string.upper(if role then role.name else "Unknown")}</b>`
 			badgeLabel.TextColor3 = UI.Color.readable(roleColor)

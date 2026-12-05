@@ -26,4 +26,15 @@ function Color.hclToRGB(hcl: Vector3): Color3
 	)
 end
 
+--- Parses a hex color string into a [Color3], returning `fallback` (default white) when nil or invalid.
+function Color.fromHex(hex: any, fallback: Color3?): Color3
+	if type(hex) == "string" then
+		local ok, color = pcall(Color3.fromHex, hex)
+		if ok then
+			return color
+		end
+	end
+	return fallback or Color3.new(1, 1, 1)
+end
+
 return Color

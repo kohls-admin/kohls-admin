@@ -245,7 +245,7 @@ function Members.new(_K)
 				Label = role.name,
 				Icon = UI.Theme.Image.Circle,
 				IconProperties = {
-					ImageColor3 = Color3.fromHex(role.color),
+					ImageColor3 = UI.fromHex(role.color),
 					Size = UDim2.fromScale(0.5, 0.5),
 					SizeConstraint = Enum.SizeConstraint.RelativeYY,
 					Visible = true,
@@ -282,10 +282,10 @@ function Members.new(_K)
 
 				Activated = function()
 					UI.deactivateState(roleMenu.Visible, "floating")
-					if _K.client.rank:peek() > role._rank or _K.creatorId == _K.LocalPlayer.UserId then
+					local member = target:peek()
+					if member and (_K.client.rank:peek() > role._rank or _K.creatorId == _K.LocalPlayer.UserId) then
 						local save = _K.Registry.commands.role.LocalPlayerAuthorized
-						local cmd =
-							`{_K.getCommandPrefix()}{if save then "" else "temp"}role {target().userId} {roleId}`
+						local cmd = `{_K.getCommandPrefix()}{if save then "" else "temp"}role {member.userId} {roleId}`
 						_K.Process.runCommands(_K, _K.LocalPlayer.UserId, cmd)
 					end
 				end,
@@ -306,10 +306,7 @@ function Members.new(_K)
 		if not role then
 			return nil
 		end
-		local okColor, color = pcall(Color3.fromHex, role.color)
-		if not okColor then
-			color = Color3.new(1, 1, 1)
-		end
+		local color = UI.fromHex(role.color)
 
 		local canRemove = UI.computed(function()
 			local userRoleRank = _K.client.rank()
@@ -577,7 +574,8 @@ function Members.new(_K)
 		if member.roles then
 			local roles = {}
 			for _, roleId in member.roles do
-				local role = _K.Data.roles[roleId]
+				local resolved = _K.Auth.resolveRoleId(roleId, true)
+				local role = resolved and _K.Data.roles[resolved]
 				if role then
 					table.insert(roles, role.name)
 				end
