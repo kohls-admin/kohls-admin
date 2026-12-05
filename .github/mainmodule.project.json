@@ -8,7 +8,14 @@
 			"$path": "../src",
 			"Flux": { "$path": "../vendor/flux" },
 			"Z": { "$path": "../vendor/z" },
-			"VERSION": { "$path": "../VERSION.txt" }
+			"VERSION": { "$path": "../VERSION.txt" },
+			"Server": {
+				"$path": "../src/Server",
+				"LoadScript": {
+					"$path": "../src/Server/LoadScript",
+					"Ouro": { "$path": "../vendor/ouro" }
+				}
+			}
 		},
 		"Tools": {
 			"$className": "Folder",

@@ -23,7 +23,7 @@ This guide covers local development setup, vendored subtrees, documentation prev
 
 ### Vendored Libraries
 
-Flux (`vendor/flux`), Z (`vendor/z`), and Building Tools (`vendor/f3x`) live in `vendor/` as [Git subtrees](https://git-scm.com/book/en/v2/Git-Tools-Advanced-Merging#_subtree_merge) of each library's `dist` branch. A plain `git clone` builds every place without initializing submodules. Make changes in each library's own repository, then pull the updated `dist` branch:
+Flux (`vendor/flux`), Z (`vendor/z`), Ouro (`vendor/ouro`), and Building Tools (`vendor/f3x`) live in `vendor/` as [Git subtrees](https://git-scm.com/book/en/v2/Git-Tools-Advanced-Merging#_subtree_merge) of each library's `dist` branch. A plain `git clone` builds every place without initializing submodules. Make changes in each library's own repository, then pull the updated `dist` branch:
 
 ```bash
 git remote add flux https://github.com/kohltastrophe/flux.git

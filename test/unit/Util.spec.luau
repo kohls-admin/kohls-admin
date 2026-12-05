@@ -1600,9 +1600,9 @@ describe(
 	end
 )
 
-describe("Server · LoadScript & Loadstring (LuaX, LuaY, LuaK, LuaP, LuaU, LuaZ, FiOne)", function()
+describe("Server · LoadScript & Loadstring (Ouro)", function()
 	test(
-		"Loadstring and LoadScript compile and execute full Lua 5.1 / Luau grammar, bytecode dump/undump, and VM opcodes",
+		"Loadstring and LoadScript compile and execute full Luau grammar, bytecode dump/undump, and VM opcodes",
 		function()
 			local h = Harness.newEnv()
 			local Server = h.KA:WaitForChild("Server")
@@ -1611,47 +1611,59 @@ describe("Server · LoadScript & Loadstring (LuaX, LuaY, LuaK, LuaP, LuaU, LuaZ,
 
 			local LoadScript = h.env:require(LoadScriptMod)
 			local Loadstring = h.env:require(LoadstringMod)
-			local FiOne = h.env:require(LoadstringMod:WaitForChild("FiOne"))
-			local LuaP = h.env:require(LoadstringMod:WaitForChild("LuaP"))
-			local LuaY = h.env:require(LoadstringMod:WaitForChild("LuaY"))
-			local LuaZ = h.env:require(LoadstringMod:WaitForChild("LuaZ"))
-			sert.eq(LuaY:getcompopr("TK_ASSIGN_ADD"), "OP_ADD")
+			local Ouro = h.env:require(LoadScriptMod:WaitForChild("Ouro"))
+			local VM = Ouro.VM
+			local ServerStorage = h.env.game:GetService("ServerStorage")
+			local ReplicatedStorage = h.env.game:GetService("ReplicatedStorage")
 
-			-- 1. LoadScript caches bytecode, clones Server/Client base scripts, and rejects invalid base
+			-- 1. LoadScript caches bytecode, shares _KOuroVM folders, clones Server/Client base scripts, and rejects invalid base
 			sert.eq(LoadScript("return 1", "InvalidBase" :: any), nil)
-			local sScript1 = LoadScript("return 42", "Server")
-			local sScript2 = LoadScript("return 42", "Server") -- hits bytecodeCache (line 14)
+			local sScriptNative = LoadScript("return 42", "Server")
+			sert.eq(sScriptNative ~= nil, true)
+			sert.eq(sScriptNative:GetAttribute("Source"), "return 42")
+			sert.eq(sScriptNative:GetAttribute("Code"), nil)
+			sert.eq(sScriptNative:FindFirstChild("OuroVM"), nil)
+			sert.eq(ServerStorage:FindFirstChild("_KOuroVM"), nil)
+
+			local serverFolder = h.env.Instance.new("Folder")
+			local sScript1 = LoadScript("return 42", "Server", serverFolder)
+			local sScript2 = LoadScript("return 42", "Server", serverFolder) -- hits bytecodeCache
 			sert.eq(sScript1 ~= nil, true)
 			sert.eq(sScript2 ~= nil, true)
-			sert.eq(sScript1:GetAttribute("Source"), "return 42")
+			sert.eq(type(sScript1:GetAttribute("Code")), "string")
+			sert.eq(sScript1:FindFirstChild("OuroVM"), nil)
+			local sVmFolder = ServerStorage:FindFirstChild("_KOuroVM")
+			sert.eq(sVmFolder ~= nil, true)
+			sert.eq(sVmFolder:FindFirstChild("VM") ~= nil, true)
 
 			local clientFolder = h.env.Instance.new("Folder")
 			local cScript = LoadScript("return 99", "Client", clientFolder)
 			sert.eq(cScript ~= nil, true)
 			sert.eq(cScript.Parent, clientFolder)
 			sert.eq(cScript:GetAttribute("Source"), nil)
+			sert.eq(type(cScript:GetAttribute("Code")), "string")
+			sert.eq(cScript:FindFirstChild("OuroVM"), nil)
+			sert.eq(cScript:FindFirstChild("Ouro"), nil)
+			local cVmFolder = ReplicatedStorage:FindFirstChild("_KOuroVM")
+			sert.eq(cVmFolder ~= nil, true)
+			sert.eq(cVmFolder:FindFirstChild("VM") ~= nil, true)
 
-			-- 2. LuaZ & LuaP direct helper coverage
-			sert.eq(LuaZ:init(nil), nil)
-			local zStream = LuaZ:init(LuaZ:make_getS("abc"), "data_str")
-			sert.eq(zStream.n, 8)
+			-- 2. Ouro compileResult / compile / Bytecode error helper coverage
+			local okRes = Ouro.compileResult("return 123", {
+				optimizationLevel = 2,
+				parseOptions = { profile = "studio" },
+			})
+			sert.eq(okRes.status, "ok")
+			sert.eq(type(okRes.bytecode), "string")
+			local badBc, badCompileErr = Ouro.compile("local x =")
+			sert.eq(badBc, nil)
+			sert.eq(type(badCompileErr), "string")
+			local badRes = Ouro.compileResult("local x =")
+			sert.eq(badRes.status, "parseError")
+			sert.eq(string.byte(badRes.bytecode, 1), 0)
+			sert.eq(type(Ouro.Bytecode.decodeError(badRes.bytecode)), "string")
 
-			local inst = LuaP:CREATE_Inst(64 * 5 + 1)
-			sert.eq(type(inst), "table")
-			local abcInst = LuaP:CREATE_ABC("OP_MOVE", 1, 2, 3)
-			sert.eq(LuaP:GETARG_B(abcInst), 2)
-			sert.eq(LuaP:GETARG_C(abcInst), 3)
-			LuaP:SET_OPCODE(inst, "OP_MOVE")
-			LuaP:SETARG_Bx(inst, 123)
-			sert.eq(LuaP:GETARG_Bx(inst), 123)
-			sert.eq(LuaP:INDEXK(256), 0)
-			sert.eq(type(LuaP:testAMode("OP_MOVE")), "number")
-			local decoded = LuaP:DecodeInst("\0\1\2\3")
-			sert.eq(type(decoded.OP), "number")
-			local decodedBx = LuaP:DecodeInst("\1\1\2\3") -- OP_LOADK (iABx)
-			sert.eq(type(decodedBx.Bx), "number")
-
-			-- 3. Rich program exercising LuaX tokens/escapes, LuaY grammar, LuaK codegen/folding, LuaU dump, and FiOne VM
+			-- 3. Rich program exercising Luau lexer escapes, grammar, compiler folding, bytecode, and VM
 			local richProgram = table.concat({
 				"-- short comment\r\n",
 				"--[[ multiline\nblock comment ]]\n\r",
@@ -1667,15 +1679,15 @@ describe("Server · LoadScript & Loadstring (LuaX, LuaY, LuaK, LuaP, LuaU, LuaZ,
 				-- Constant folding (+, -, *, /, %, ^, unary -, div/mod by 0, NaN)
 				"local folded = (10 - 3) + (4 * 5) + (20 / 4) + (17 % 5) + (2 ^ 3) + (-5)",
 				"local divZero, modZero, nanVal = 1 / 0, 1 % 0, 0 / 0",
-				-- Runtime arithmetic with register and constant operands (is_KB / is_KC)
+				-- Runtime arithmetic with register and constant operands
 				"local x, y = 10, 3",
 				"local arith = (x + 2) + (2 + x) + (x - 2) + (20 - x) + (x * 2) + (2 * x)",
 				"arith = arith + (x / 2) + (20 / x) + (x % 3) + (20 % x) + (x ^ 2) + (2 ^ y) + (-x)",
 				-- Compound assignments (+=, -=, *=, /=, %=, ^=)
-				"local function testComp() local r0 = 0; local c = 10; c += 5; c -= 3; c *= 2; c /= 4; c %= 4; c ^= 3; return r0 end",
+				"local function testComp() local _unused = 0; local c = 10; c += 5; c -= 3; c *= 2; c /= 4; c %= 4; c ^= 3; return c end",
 				"local ca = testComp()",
 				'local cs = "ok"; cs = cs .. "!"',
-				-- Concatenation (string chain + number concatenation fallback in FiOne)
+				-- Concatenation (string chain + number concatenation in Ouro VM)
 				'local sA, sB, sC = "A", "B", "C"',
 				"local catStr = sA .. sB .. sC",
 				"local catNum = 12 .. 34",
@@ -1745,7 +1757,7 @@ describe("Server · LoadScript & Loadstring (LuaX, LuaY, LuaK, LuaP, LuaU, LuaZ,
 				"}",
 			}, "\n")
 
-			-- 3a. Execute via PROTO_CONVERT path (custom env table)
+			-- 3a. Execute via ProtoModule path (custom env table)
 			local customEnv = setmetatable({
 				pairs = pairs,
 				tostring = tostring,
@@ -1761,7 +1773,7 @@ describe("Server · LoadScript & Loadstring (LuaX, LuaY, LuaK, LuaP, LuaU, LuaZ,
 			sert.eq(resProto.escNl, "line1\nline2")
 			sert.eq(resProto.folded, 37)
 			sert.eq(resProto.arith, 188)
-			sert.eq(resProto.ca, 1000)
+			sert.eq(resProto.ca, 8)
 			sert.eq(resProto.cs, "ok!")
 			sert.eq(resProto.catStr, "ABC")
 			sert.eq(resProto.catNum, "1234")
@@ -1790,19 +1802,21 @@ describe("Server · LoadScript & Loadstring (LuaX, LuaY, LuaK, LuaP, LuaU, LuaZ,
 			sert.eq(resProto.legacyRes, 40)
 			sert.eq(resProto.tailRes, 15)
 
-			-- 3b. Execute via LuaC bytecode dump + FiOne bc_to_state / __call path
+			-- 3b. Execute via LuaC bytecode dump + Ouro.VM.loadBytecode path
 			local fnLuaC, bytecode = Loadstring(richProgram, "LuaC")
 			sert.eq(type(fnLuaC), "function")
 			sert.eq(type(bytecode), "string")
-			local fnFromBc = FiOne(bytecode, customEnv)
-			local resBc = fnFromBc()
+			local fnFromBc, bcErr = VM.loadBytecode(bytecode, { name = "RichLuaC", env = customEnv })
+			sert.eq(bcErr, nil)
+			sert.eq(type(fnFromBc), "function")
+			local resBc = (fnFromBc :: any)()
 			sert.eq(resBc.folded, 37)
 			sert.eq(resBc.arith, 188)
-			sert.eq(resBc.legacyRes, 17)
+			sert.eq(resBc.legacyRes, 40)
 			sert.eq(resBc.tailRes, 15)
 			sert.eq(resBc.bigLen, 55)
 
-			-- 4. Runtime error inside FiOne VM formats source:line error via on_lua_error
+			-- 4. Runtime error inside Ouro VM preserves error message
 			local errFn = Loadstring('local a = 1\nerror("vm_runtime_boom")', customEnv)
 			sert.eq(type(errFn), "function")
 			local okRun, runErr = pcall(errFn)
@@ -1829,7 +1843,7 @@ describe("Server · LoadScript & Loadstring (LuaX, LuaY, LuaK, LuaP, LuaU, LuaZ,
 				"continue",
 				"for i 1, 10 do end",
 				"local function bad(123) end",
-				"local f = print\n(f)(1)",
+				"local x = 1 +",
 				"\1",
 				string.rep(" ", 100) .. "if then",
 			}

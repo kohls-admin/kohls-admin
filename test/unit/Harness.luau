@@ -2,11 +2,16 @@ local sert = require("../sert")
 
 local IN_ROBLOX = game ~= nil and type(game) == "userdata"
 local STAGE: any = nil
+local NATIVE_OURO: any = nil
 if not IN_ROBLOX then
 	local ok, loaded = pcall(require :: any, "@stage")
 	if ok then
 		STAGE = loaded
 	end
+	-- Preload pure-Luau Ouro natively so sert's lexical env wrapper does not push RuntimeEnv over 200 locals.
+	local okOuro, loadedOuro = pcall(require :: any, "../../vendor/ouro")
+	assert(okOuro and type(loadedOuro) == "table", `Harness failed to preload vendor/ouro: {tostring(loadedOuro)}`)
+	NATIVE_OURO = loadedOuro
 end
 
 local Harness = {
@@ -429,6 +434,17 @@ local function wrapEnv(env: any): MountedEnv
 	local Tools = root:FindFirstChild("Tools")
 	if Tools ~= nil and Server ~= nil then
 		Tools.Parent = Server
+	end
+	if Server ~= nil and NATIVE_OURO ~= nil then
+		local loadScript = Server:FindFirstChild("LoadScript")
+		local Ouro = if loadScript ~= nil then loadScript:FindFirstChild("Ouro") else nil
+		if Ouro ~= nil then
+			if type((env :: any).preload) == "function" then
+				(env :: any):preload(Ouro, NATIVE_OURO)
+			else
+				(env :: any)._loaded[Ouro] = NATIVE_OURO
+			end
+		end
 	end
 	if env.isServer then
 		local utilFolder = Shared:FindFirstChild("Util")

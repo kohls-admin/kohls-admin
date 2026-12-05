@@ -9,6 +9,10 @@
 		"VERSION": { "$path": "VERSION.txt" },
 		"Server": {
 			"$path": "src/Server",
+			"LoadScript": {
+				"$path": "src/Server/LoadScript",
+				"Ouro": { "$path": "vendor/ouro" }
+			},
 			"Tools": {
 				"$className": "Folder",
 				"Building Tools": {

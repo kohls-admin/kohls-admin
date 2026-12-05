@@ -38,7 +38,6 @@ include = [
   "src/Client/UI/Classes/Checkbox.luau",
 ]
 exclude = [
-  "src/Server/LoadScript/Loadstring",
   "src/Shared/DefaultTypes/Player/Types/Inverse.luau",
 ]
 min = 75
