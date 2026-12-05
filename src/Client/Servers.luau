@@ -42,19 +42,6 @@ function Servers.new(_K)
 		end)
 	end
 
-	local _ = _K.Remote.Servers:Connect(function(jobId: string?, data: any?)
-		if not jobId then -- bulk update
-			if type(data) ~= "table" then
-				return
-			end
-			table.clear(servers)
-			_K.Util.Table.merge(servers, data)
-		else -- single update
-			servers[jobId] = data
-		end
-		_K.client.servers(servers, true)
-	end)
-
 	local merge = _K.Util.Table.merge
 
 	local buttonSize = UI.computed(function()

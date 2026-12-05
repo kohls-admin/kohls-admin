@@ -16,7 +16,12 @@ return {
 					logs[index] = nil
 				end
 				_K.Util.Table.settle(logs)
-				if _K.client and _K.client.dashboard and _K.client.dashboard.Logs then
+				if
+					_K.client
+					and _K.client.dashboardReady ~= false
+					and _K.client.dashboard
+					and _K.client.dashboard.Logs
+				then
 					_K.client.dashboard.Logs:updateList()
 				end
 			end)

@@ -13,88 +13,14 @@ function About.new(_K)
 	}
 
 	local STUDIO_DEBUG = _K.DEBUG and _K.IsStudio
-
-	_K.client.AllowThirdPartySales = not STUDIO_DEBUG
-	_K.client.lastAttemptedPurchase = false
-	_K.client.ownsKAModel = UI.signal(false)
-
 	local KA_MODEL_ID = 172732271
 
-	local purchaseLink, purchaseKADialog
-	local function ensurePurchaseDialog()
-		if purchaseKADialog then
-			return
-		end
-		purchaseLink = UI.new "Link" {
-			LayoutOrder = 10,
-			Text = "create.roblox.com/store/asset/" .. KA_MODEL_ID,
-		}
-
-		purchaseKADialog = UI.new "Dialog" {
-			Parent = UI.LayerTop,
-			Title = "Get Kohl's Admin",
-			Text = "Third-party model sales are disabled in this experience.\n<b>Favorite ⭐</b> Kohl's Admin or copy the Creator Store link below to get it for <b>free</b>!",
-			Visible = false,
-			Draggable = true,
-			ExitButton = true,
-			BackgroundTransparency = 0,
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.fromScale(0.5, 0.5),
-			Size = UDim2.fromOffset(340, 0),
-			Modal = true,
-			ZIndex = 1000,
-			Close = function()
-				_K.client.lastAttemptedPurchase = false
-				purchaseKADialog.Visible(false)
-			end,
-
-			purchaseLink,
-		}
-
-		_K.client.purchaseKADialog = purchaseKADialog
+	if not _K.client.promptGetKA then
+		require(script.Parent:WaitForChild("GetKA"))
 	end
-
-	local favoriteConn: RBXScriptConnection?
-	local function showFallbackDialog()
-		ensurePurchaseDialog()
-		purchaseKADialog.Visible(true)
-		purchaseLink:Select()
-		local _ = pcall(function()
-			_K.Service.AvatarEditor:PromptSetFavorite(KA_MODEL_ID, 1, true)
-			if favoriteConn then
-				favoriteConn:Disconnect()
-			end
-			favoriteConn = _K.Service.AvatarEditor.PromptSetFavoriteCompleted:Once(function()
-				favoriteConn = nil
-				if purchaseKADialog.Visible:peek() then
-					purchaseLink:Select()
-				end
-			end)
-		end)
+	if not _K.client.ownsKAModel then
+		_K.client.ownsKAModel = UI.signal(false)
 	end
-
-	function _K.client.promptGetKA()
-		_K.client.lastAttemptedPurchase = KA_MODEL_ID
-		if _K.client.AllowThirdPartySales then
-			if purchaseKADialog then
-				purchaseKADialog.Visible(false)
-			end
-			_K.Service.Marketplace:PromptPurchase(_K.LocalPlayer, KA_MODEL_ID)
-		else
-			showFallbackDialog()
-		end
-	end
-
-	local con
-	con = _K.Service.Log.MessageOut:Connect(function(message, messageType)
-		if messageType == Enum.MessageType.MessageWarning and string.find(message, "AllowThirdPartySales") then
-			con:Disconnect()
-			_K.client.AllowThirdPartySales = false
-			if _K.client.lastAttemptedPurchase then
-				showFallbackDialog()
-			end
-		end
-	end)
 
 	UI.onFirstDisplayed(scroller._instance, function()
 		local ctaLabel = UI.new "TextLabel" {
@@ -225,10 +151,16 @@ function About.new(_K)
 			markModelOwned()
 		else
 			task.defer(function()
-				local ok, owned = _K.Util.Retry(function()
-					return _K.Service.Marketplace:PlayerOwnsAssetAsync(_K.LocalPlayer, KA_MODEL_ID)
-				end)
-				if ok and owned then
+				local owned
+				if _K.client.ensureKAModelOwnership then
+					owned = _K.client.ensureKAModelOwnership()
+				else
+					local ok, result = _K.Util.Retry(function()
+						return _K.Service.Marketplace:PlayerOwnsAssetAsync(_K.LocalPlayer, KA_MODEL_ID)
+					end)
+					owned = ok and result == true
+				end
+				if owned then
 					markModelOwned()
 				end
 			end)
@@ -236,8 +168,7 @@ function About.new(_K)
 
 		local gamesTooltipText = "Find games using Kohl's Admin!\n\n"
 			.. "<font transparency='0.5'>Check the Kohl's Admin <b>Settings</b> script in Studio to add your game to the charts.</font>\n\n"
-			.. "<b>Game Creators</b> get up to <font color='#0f0'><b>40%</b></font> when "
-			.. "<font transparency='0.5'><b>Third Party Purchases</b></font> are enabled in their Roblox Game Settings!"
+			.. "<b>Game Creators</b> earn <font color='#0f0'><b>40%</b></font> on in-game VIP, UGC, and Emote purchases automatically while Global VIP is enabled!"
 
 		local communityLink = UI.new "Link" {
 			Name = "CatalogLink",
@@ -293,9 +224,6 @@ function About.new(_K)
 				Size = UDim2.new(0, 0, 0, 0),
 				Text = "<b>Join our community for help and cool perks!</b>",
 				RichText = true,
-				UI.new "Tooltip" {
-					Text = gamesTooltipText,
-				},
 			},
 
 			communityButton,
@@ -420,6 +348,7 @@ function About.new(_K)
 				{ Title = "Special Thanks", Chips = true, People = { CREDITS.specialThanks } },
 			}
 
+			local deferredGroups = {}
 			local order = 1
 			for _, group in sections do
 				if #group.People == 0 then
@@ -473,48 +402,62 @@ function About.new(_K)
 					})({ HorizontalAlignment = Enum.HorizontalAlignment.Center }),
 				}
 
-				task.defer(function()
-					for i, person in group.People do
-						local known = Contributions.names[person.Id]
-						if group.Chips then
-							local userFrame =
-								UserFrame(person.Id, known and known.displayName, nil, false, known and known.name)
-							userFrame:SetAttribute("UserId", person.Id)
-							userFrame.LayoutOrder = i
-							userFrame.Parent = flexFrame
-							if person.Tooltip then
-								UI.new "Tooltip" {
-									Parent = userFrame,
-									Text = person.Tooltip,
-								}
-							end
-						else
-							local label = UI.new "TextLabel" {
-								_attr_UserId = person.Id,
-								AutoLocalize = false,
-								Parent = flexFrame,
-								LayoutOrder = i,
-								Name = "Credit",
-								BackgroundTransparency = 1,
-								FontFace = UI.Theme.Font,
-								TextSize = UI.Theme.FontSize,
-								TextColor3 = UI.Theme.PrimaryText,
-								TextStrokeColor3 = UI.Theme.Primary,
-								TextStrokeTransparency = UI.Theme.TextStrokeTransparency,
-								TextTransparency = 0.35,
-								AutomaticSize = Enum.AutomaticSize.XY,
-								Text = if known then `@{known.name}` else `@{person.Id}`,
-							}
-							if person.Tooltip then
-								UI.new "Tooltip" {
-									Parent = label,
-									Text = person.Tooltip,
-								}
-							end
-						end
-					end
-				end)
+				table.insert(deferredGroups, { group = group, flexFrame = flexFrame })
 			end
+
+			task.defer(function()
+				local deferUtil = _K.Util and _K.Util.Defer
+				if deferUtil then
+					deferUtil.reset()
+				end
+				for _, entry in deferredGroups do
+					local group, flexFrame = entry.group, entry.flexFrame
+					for i, person in group.People do
+						if deferUtil then
+							deferUtil.wait()
+						end
+						UI.batch(function()
+							local known = Contributions.names[person.Id]
+							if group.Chips then
+								local userFrame =
+									UserFrame(person.Id, known and known.displayName, nil, false, known and known.name)
+								userFrame:SetAttribute("UserId", person.Id)
+								userFrame.LayoutOrder = i
+								userFrame.Parent = flexFrame
+								if person.Tooltip then
+									UI.new "Tooltip" {
+										Parent = userFrame,
+										Text = person.Tooltip,
+									}
+								end
+							else
+								local label = UI.new "TextLabel" {
+									_attr_UserId = person.Id,
+									AutoLocalize = false,
+									Parent = flexFrame,
+									LayoutOrder = i,
+									Name = "Credit",
+									BackgroundTransparency = 1,
+									FontFace = UI.Theme.Font,
+									TextSize = UI.Theme.FontSize,
+									TextColor3 = UI.Theme.PrimaryText,
+									TextStrokeColor3 = UI.Theme.Primary,
+									TextStrokeTransparency = UI.Theme.TextStrokeTransparency,
+									TextTransparency = 0.35,
+									AutomaticSize = Enum.AutomaticSize.XY,
+									Text = if known then `@{known.name}` else `@{person.Id}`,
+								}
+								if person.Tooltip then
+									UI.new "Tooltip" {
+										Parent = label,
+										Text = person.Tooltip,
+									}
+								end
+							end
+						end)
+					end
+				end
+			end)
 		end)
 	end)
 

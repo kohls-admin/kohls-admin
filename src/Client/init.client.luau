@@ -8,7 +8,13 @@ _K.LocalPlayer = _K.Service.Players.LocalPlayer
 
 _K.client = {
 	Character = require(script:WaitForChild("Character")),
-	Explorer = require(script:WaitForChild("Explorer")),
+	Explorer = {
+		Show = function()
+			local real = require(script:WaitForChild("Explorer"))
+			_K.client.Explorer = real
+			return real.Show()
+		end,
+	},
 	UserFrame = require(script:WaitForChild("UserFrame")),
 	TopbarPlus = nil,
 
@@ -19,6 +25,8 @@ _K.client = {
 	rank = _K.Flux.signal(0),
 
 	ready = false,
+	dashboardReady = false,
+	commandBarReady = false,
 	hotkeys = {
 		dashboard = { key = UI.signal(Enum.KeyCode.Quote), mods = UI.signal({}), callback = nil },
 	},
@@ -28,11 +36,13 @@ _K.client = {
 	playerPrefix = _K.Flux.signal(";"),
 }
 
+local topbarPlusSignal = _K.Util.Signal.new()
 task.spawn(function()
 	local reference = _K.Service.ReplicatedStorage:WaitForChild("TopbarPlusReference", 10)
 	if reference then
 		local module = reference.Value or reference.Changed:Wait()
 		_K.client.TopbarPlus = require(module)
+		topbarPlusSignal:Fire(_K.client.TopbarPlus)
 	end
 end)
 
@@ -222,7 +232,8 @@ local function shouldSuppressEchoedChatLog(sourceUserId: number, text: string): 
 	return false
 end
 
-local _ = _K.Service.TextChat.MessageReceived:Connect(function(textChatMessage: TextChatMessage)
+local chatLogConn: RBXScriptConnection?
+chatLogConn = _K.Service.TextChat.MessageReceived:Connect(function(textChatMessage: TextChatMessage)
 	if not (_K.ready and _K.Auth.hasCommand(_K.LocalPlayer.UserId, "logs")) then
 		return
 	end
@@ -236,7 +247,19 @@ local _ = _K.Service.TextChat.MessageReceived:Connect(function(textChatMessage: 
 	then
 		return
 	end
-	local text = _K.Util.String.unescapeRichText(textChatMessage.Text)
+	local rawText = textChatMessage.Text
+	if rawText == "" then
+		-- Under Platform-Integrated Chat, TextChatMessage.Text on default RBX* channels returns "" and logs a warning; stop reading it
+		if channel == nil or string.find(channel.Name, "^RBX") ~= nil then
+			_K.client.platformIntegratedChat = true
+			if chatLogConn then
+				chatLogConn:Disconnect()
+				chatLogConn = nil
+			end
+		end
+		return
+	end
+	local text = _K.Util.String.unescapeRichText(rawText)
 	if text ~= "" and not isEmoteMessage(text) and not shouldSuppressEchoedChatLog(source.UserId, text) then
 		task.spawn(_K.log, text, "CHAT", source.UserId)
 	end
@@ -407,9 +430,407 @@ _K.Remote.Init:Once(function(bans, logs, members, roles, reservedServers, server
 		_K.client.settings.freeAdmin = _K.Flux.signal({})
 	end
 
-	_K.client.CommandBar = require(script:WaitForChild("CommandBar"))
-	_K.client.CommandBar:init(_K)
-	_K.client.Dashboard = require(script:WaitForChild("Dashboard")) -- relies on command bar
+	-- UI-free ChatCommands watcher and Market background state (prefetch + news dot)
+	_K.client.chatCommands = require(script:WaitForChild("ChatCommands")).start(_K)
+	local marketState = require(script:WaitForChild("MarketState")).create(_K)
+	_K.client.marketState = marketState
+	_K.client.marketNews = marketState.news
+
+	-- UI-free command input formatting shared with ;cmdbar2 so opening cmdbar2 never builds topbar CommandBar
+	local FormatInput = require(script:WaitForChild("CommandBar"):WaitForChild("FormatInput"))
+	_K.client.updateCommandInput = FormatInput.create(_K)
+
+	-- Lazy CommandBar facade: hotkey works immediately, full UI builds on first show() or direct property access
+	_K.client.commandBarVisible = UI.signal(false)
+	local commandBarReal: any = nil
+	local commandBarBuildingThread: thread? = nil
+	local commandBarWaiters: { thread } = {}
+	local commandBarProxy: any = {}
+	local function ensureCommandBar()
+		if commandBarReal then
+			return commandBarReal
+		end
+		local running = coroutine.running()
+		if commandBarBuildingThread then
+			if commandBarBuildingThread == running then
+				return commandBarProxy
+			end
+			table.insert(commandBarWaiters, running)
+			coroutine.yield()
+			if not commandBarReal then
+				error("CommandBar failed to load", 0)
+			end
+			return commandBarReal
+		end
+		commandBarBuildingThread = running
+		local ok, real = pcall(function()
+			local loaded = require(script:WaitForChild("CommandBar"))
+			loaded:init(_K)
+			_K.client.commandBarReady = true
+			_K.client.commandBarVisible(loaded.Bar.Visible)
+			loaded.Bar:GetPropertyChangedSignal("Visible"):Connect(function()
+				_K.client.commandBarVisible(loaded.Bar.Visible)
+			end)
+			for k, v in loaded do
+				rawset(commandBarProxy, k, v)
+			end
+			return loaded
+		end)
+		commandBarBuildingThread = nil
+		if ok then
+			commandBarReal = real
+		end
+		local waiters = commandBarWaiters
+		commandBarWaiters = {}
+		for _, thread in waiters do
+			if coroutine.status(thread) == "suspended" then
+				task.spawn(thread)
+			end
+		end
+		if not ok then
+			error(real, 0)
+		end
+		return commandBarReal
+	end
+	commandBarProxy.show = function(initText: string?)
+		if not _K.client.commandBarEnabled then
+			return
+		end
+		return ensureCommandBar().show(initText)
+	end
+	commandBarProxy.hide = function()
+		if commandBarReal then
+			return commandBarReal.hide()
+		end
+	end
+	commandBarProxy.updateCompletionData = function(...)
+		if commandBarReal then
+			return commandBarReal.updateCompletionData(...)
+		end
+	end
+	commandBarProxy.init = function(_self, k)
+		local real = ensureCommandBar()
+		if k and k ~= _K then
+			real:init(k)
+		end
+		return real
+	end
+	setmetatable(commandBarProxy, {
+		__index = function(_self, key)
+			if commandBarBuildingThread == coroutine.running() then
+				return rawget(commandBarProxy, key)
+			end
+			local real = ensureCommandBar()
+			return real[key]
+		end,
+	})
+	_K.client.CommandBar = commandBarProxy
+	_K.client.hotkeys.commandBar = {
+		key = UI.signal(Enum.KeyCode.Semicolon),
+		mods = UI.signal({}),
+		callback = function()
+			_K.client.CommandBar.show()
+		end,
+	}
+
+	-- Lazy Dashboard proxy: topbar buttons mount immediately; Window, Tabs, StatusBar & all 8 tabs build on first open/access
+	local dashboardProxy: any = {}
+	local dashboardBuilt = false
+	local dashboardBuildingThread: thread? = nil
+	local dashboardWaiters: { thread } = {}
+	local function ensureDashboard()
+		if dashboardBuilt then
+			return dashboardProxy
+		end
+		local running = coroutine.running()
+		if dashboardBuildingThread then
+			if dashboardBuildingThread == running then
+				return dashboardProxy
+			end
+			table.insert(dashboardWaiters, running)
+			coroutine.yield()
+			if not dashboardBuilt then
+				error("Dashboard failed to load", 0)
+			end
+			return dashboardProxy
+		end
+		dashboardBuildingThread = running
+		local ok, real = pcall(require, script:WaitForChild("Dashboard"))
+		if ok then
+			for k, v in real do
+				rawset(dashboardProxy, k, v)
+			end
+			dashboardBuilt = true
+			_K.client.dashboardReady = true
+			if _K.client.syncDashboardAuth then
+				_K.client.syncDashboardAuth()
+			end
+		end
+		dashboardBuildingThread = nil
+		local waiters = dashboardWaiters
+		dashboardWaiters = {}
+		for _, thread in waiters do
+			if coroutine.status(thread) == "suspended" then
+				task.spawn(thread)
+			end
+		end
+		if not ok then
+			error(real, 0)
+		end
+		return dashboardProxy
+	end
+	setmetatable(dashboardProxy, {
+		__index = function(_self, key)
+			if dashboardBuildingThread == coroutine.running() then
+				return rawget(dashboardProxy, key)
+			end
+			ensureDashboard()
+			return rawget(dashboardProxy, key)
+		end,
+	})
+	_K.client.dashboard = dashboardProxy
+	_K.client.Dashboard = dashboardProxy
+	_K.client.ensureDashboard = ensureDashboard
+
+	local isSelected = UI.signal(false)
+	local fakeButton = { isSelected = false }
+	local function dashboardToggle(button)
+		if button.isSelected and not _K.client.dashboardEnabled then
+			return
+		end
+		isSelected(button.isSelected)
+		if button.isSelected then
+			UI.Sound.Hover03:Play()
+		else
+			UI.Sound.Hover01:Play()
+			UI.clearActiveStates()
+		end
+		if not button.isSelected and not dashboardBuilt then
+			return
+		end
+		local dash = ensureDashboard()
+		local tabs = dash.Tabs
+		local container = tabs._pages.CurrentPage
+		local page = container and container:FindFirstChildWhichIsA("GuiObject")
+		if page then
+			page.Visible = button.isSelected
+		end
+		dash.Window._instance.Visible = button.isSelected
+		if button.isSelected then
+			task.delay(4, _K.client.VIPNotification)
+		end
+	end
+
+	local function toggleCommandBarWithSound()
+		if not _K.client.commandBarEnabled then
+			return
+		end
+		if _K.client.commandBarVisible:peek() then
+			UI.Sound.Hover03:Play()
+			_K.client.CommandBar.hide()
+		else
+			UI.Sound.Hover01:Play()
+			_K.client.CommandBar.show()
+			UI.Haptic.Hover:Play()
+		end
+	end
+
+	local dashboardButtonPadding = UI.spring(function()
+		return if isSelected() then UDim.new(0, 10) else UDim.new(0, 12)
+	end, 8 / math.pi, 0.5)
+
+	local dashboardButton = UI.new "TextButton" {
+		Parent = UI.TopbarFrame,
+		Name = "KADashboardButton",
+		BackgroundColor3 = Color3.fromRGB(18, 18, 21),
+		BackgroundTransparency = 0.08,
+		Size = UDim2.fromScale(1, 1),
+		SizeConstraint = Enum.SizeConstraint.RelativeYY,
+		Text = "",
+		Visible = false,
+
+		UI.corner(UDim.new(1, 0)),
+		UI.padding(dashboardButtonPadding),
+
+		UI.new "ImageLabel" {
+			BackgroundTransparency = 1,
+			Image = "rbxassetid://71961243872230",
+			Size = UDim2.fromScale(1, 1),
+		},
+
+		Activated = function()
+			fakeButton.isSelected = not fakeButton.isSelected
+			dashboardToggle(fakeButton)
+		end,
+		MouseButton2Click = toggleCommandBarWithSound,
+		TouchLongPress = toggleCommandBarWithSound,
+	}
+	_K.client.dashboardButton = dashboardButton
+
+	function _K.client.commandsWindowVisible(visible: boolean)
+		local env = _K.Registry.commands.cmds.env
+		if visible then
+			local dash = ensureDashboard()
+			UI.edit(env.window)({
+				Visible = true,
+				dash.Commands,
+			})
+			dash.Commands._instance.Visible = true
+		else
+			local window = rawget(env, "window")
+			if window then
+				window._instance.Visible = false
+			end
+			if dashboardBuilt then
+				_K.UI.edit(_K.client.dashboard.Tabs)({
+					_K.client.dashboard.Commands,
+				})
+			end
+		end
+	end
+
+	local function toggleCommandsWindow()
+		local window = rawget(_K.Registry.commands.cmds.env, "window")
+		local inWindow = window ~= nil
+			and dashboardBuilt
+			and _K.client.dashboard.Commands._instance.Parent == window._content
+		_K.client.commandsWindowVisible(not inWindow)
+	end
+
+	local commandsButton = UI.new "TextButton" {
+		Parent = UI.TopbarFrame,
+		Name = "KACommandsButton",
+		BackgroundColor3 = Color3.fromRGB(18, 18, 21),
+		BackgroundTransparency = 0.08,
+		Size = UDim2.fromScale(1, 1),
+		SizeConstraint = Enum.SizeConstraint.RelativeYY,
+		Text = "",
+		Visible = true,
+
+		UI.corner(UDim.new(1, 0)),
+		UI.padding(12),
+
+		UI.new "ImageLabel" {
+			BackgroundTransparency = 1,
+			Image = UI.Theme.Image.Terminal,
+			Size = UDim2.fromScale(1, 1),
+		},
+
+		Activated = toggleCommandsWindow,
+		MouseButton2Click = toggleCommandBarWithSound,
+		TouchLongPress = toggleCommandBarWithSound,
+	}
+	_K.client.commandsButton = commandsButton
+
+	local function bindTopbarPlus(topbarPlus: any)
+		dashboardButton:Destroy()
+		dashboardButton = topbarPlus
+			.new()
+			:setName("KADashboardButton")
+			:setImage(71961243872230)
+			:setImageScale(1)
+			:setOrder(-1)
+			:setEnabled(_K.client.dashboardButtonEnabled)
+			:bindEvent("toggled", dashboardToggle)
+
+		local image = dashboardButton:getInstance("IconImage")
+		if image then
+			UI.padding(dashboardButtonPadding).Parent = image.Parent
+		end
+		_K.client.dashboardButton = dashboardButton
+
+		commandsButton:Destroy()
+		commandsButton = topbarPlus
+			.new()
+			:setName("KACommandsButton")
+			:setImage(string.match(UI.Theme.Image.Terminal:peek(), "%d+$"))
+			:setImageScale(1)
+			:setOrder(-1)
+			:setEnabled(_K.client.commandsButtonEnabled)
+			:bindEvent("toggled", toggleCommandsWindow)
+		_K.client.commandsButton = commandsButton
+
+		local image2 = commandsButton:getInstance("IconImage")
+		if image2 then
+			UI.padding(12).Parent = image2.Parent
+		end
+
+		for _, button in { commandsButton, dashboardButton } do
+			if button.modifyTheme then
+				button:modifyTheme({ "Widget", "BorderSize", 0 })
+			end
+
+			local clickRegion: TextButton? = button:getInstance("ClickRegion")
+			if clickRegion then
+				local _ = clickRegion.MouseButton2Click:Connect(toggleCommandBarWithSound)
+				local _ = clickRegion.TouchLongPress:Connect(toggleCommandBarWithSound)
+			end
+
+			local iconSpot = button:getInstance("IconSpot")
+			if iconSpot then
+				iconSpot.Size = UDim2.fromOffset(44, 44)
+			end
+		end
+	end
+
+	if _K.client.TopbarPlus then
+		bindTopbarPlus(_K.client.TopbarPlus)
+	else
+		topbarPlusSignal:Once(bindTopbarPlus)
+	end
+
+	function _K.client.openMarket()
+		if not _K.client.dashboardEnabled then
+			return
+		end
+		local dash = ensureDashboard()
+		local market = dash.Market
+		local tabs = dash.Tabs
+		if market and tabs._containerCache[market._instance] then
+			tabs._pages:JumpTo(tabs._containerCache[market._instance])
+		end
+		if not dash.Window._instance.Visible then
+			if _K.client.dashboardButtonEnabled and _K.client.TopbarPlus then
+				dashboardButton:select()
+			else
+				fakeButton.isSelected = true
+				dashboardToggle(fakeButton)
+			end
+		elseif market then
+			market._instance.Visible = true
+		end
+		dash.Window:bringToFront()
+	end
+
+	function _K.client.closeDashboard()
+		fakeButton.isSelected = false
+		isSelected(false)
+		if _K.client.TopbarPlus and dashboardButton.isSelected then
+			dashboardButton:deselect()
+		else
+			dashboardToggle(fakeButton)
+		end
+		if dashboardBuilt and _K.client.dashboard and _K.client.dashboard.Window then
+			_K.client.dashboard.Window._instance.Visible = false
+		end
+	end
+
+	_K.client.hotkeys.dashboard.callback = function()
+		if not _K.client.dashboardEnabled then
+			return
+		end
+		if _K.client.dashboardButtonEnabled and _K.client.TopbarPlus then
+			if dashboardButton.isSelected then
+				dashboardButton:deselect()
+			else
+				dashboardButton:select()
+			end
+		else
+			fakeButton.isSelected = not fakeButton.isSelected
+			dashboardToggle(fakeButton)
+		end
+	end
+
 	require(script:WaitForChild("GetKA"))
 	require(script:WaitForChild("Network"))
 
@@ -538,6 +959,7 @@ _K.Remote.Init:Once(function(bans, logs, members, roles, reservedServers, server
 			shownOnFirstOpen = true
 			_K.VIP.popup.Visible = true
 		end
+		_K.client.showVIPPopupOnFirstOpen = showPopupOnFirstOpen
 
 		local function onDonationLevelReady()
 			local donationLevel = _K.LocalPlayer:GetAttribute("_KDonationLevel")
@@ -546,6 +968,7 @@ _K.Remote.Init:Once(function(bans, logs, members, roles, reservedServers, server
 			end
 			if
 				not shownOnFirstOpen
+				and dashboardBuilt
 				and (_K.client.dashboard.Commands._instance.Visible or _K.client.dashboard.Window._instance.Visible)
 			then
 				showPopupOnFirstOpen()
@@ -580,16 +1003,6 @@ _K.Remote.Init:Once(function(bans, logs, members, roles, reservedServers, server
 		local _ = _K.Hook.postCommand:Connect(function()
 			_K.client.VIPNotification()
 		end)
-		local _ = _K.client.dashboard.Commands._instance:GetPropertyChangedSignal("Visible"):Connect(function()
-			if _K.client.dashboard.Commands._instance.Visible then
-				showPopupOnFirstOpen()
-			end
-		end)
-		local _ = _K.client.dashboard.Window._instance:GetPropertyChangedSignal("Visible"):Connect(function()
-			if _K.client.dashboard.Window._instance.Visible then
-				showPopupOnFirstOpen()
-			end
-		end)
 
 		_K.VIP.popup.Parent = UI.LayerTopInset
 	end
@@ -606,42 +1019,52 @@ _K.Remote.Init:Once(function(bans, logs, members, roles, reservedServers, server
 		end
 	end
 
-	if not game:IsLoaded() then
-		game.Loaded:Wait()
-	end
-
-	-- finally load client and shared addons
+	-- load client and shared addons bundled with the package immediately without blocking on game.Loaded
 	local loadedAddons: { [Instance]: boolean } = {}
-	local function loadAddons(list)
+	local function loadAddons(list): boolean
+		local loadedAny = false
 		for _, object in list do
 			if loadedAddons[object] then
 				continue
 			end
 			loadedAddons[object] = true
 			if object:IsA("ModuleScript") then
+				loadedAny = true
 				task.spawn(function()
 					require(object :: ModuleScript)(_K)
 				end)
 			else
-				loadAddons(object:GetChildren())
+				if loadAddons(object:GetChildren()) then
+					loadedAny = true
+				end
 			end
 		end
+		return loadedAny
 	end
 
 	loadAddons(_K.script.Shared:WaitForChild("DefaultAddons"):GetChildren())
 	loadAddons(_K.script:WaitForChild("Addons"):GetChildren())
-	loadAddons(_K.Service.Collection:GetTagged(_K._addonTag))
 
-	_K.client.updateInterfaceAuth()
+	if _K.client.updateInterfaceAuthImmediate then
+		_K.client.updateInterfaceAuthImmediate()
+	else
+		_K.client.updateInterfaceAuth()
+	end
 
 	_K.ready = true
 	_K.Hook.init:Fire()
 
+	-- Start deferred background Market catalog/ownership prefetch and news announcements after _K.ready
+	marketState.start()
+
+	-- CollectionService-tagged client addons may still be replicating until game.Loaded
 	task.spawn(function()
-		local page = if _K.Auth.hasRestrictedRole(_K.LocalPlayer.UserId)
-			then _K.client.dashboard.About
-			else _K.client.dashboard.Market
-		_K.client.dashboard.Tabs._pages:JumpTo(_K.client.dashboard.Tabs._containerCache[page._instance])
+		if not game:IsLoaded() then
+			game.Loaded:Wait()
+		end
+		if loadAddons(_K.Service.Collection:GetTagged(_K._addonTag)) then
+			_K.client.updateInterfaceAuth()
+		end
 	end)
 end)
 

@@ -50,9 +50,9 @@ benign_calls = ['Util\.Defer\.wait']
 "src/Server/LoadScript" = "@file=Util,Loadstring"
 "src/Shared/Auth.luau" = "@file=Auth"
 "src/Shared/Process" = "@file=ProcessAndTypes,ChatAndServer,DefaultCommands,GlobalAndPollCommands"
-"src/Shared/Registry.luau" = "@file=ProcessAndTypes,DefaultTypes"
+"src/Shared/Registry.luau" = "@file=ProcessAndTypes,DefaultTypes,StartupPerf"
 "src/Shared/Hook.luau" = "@file=ProcessAndTypes,Auth,DataAndSim"
-"src/Shared/Data" = "@file=DataAndSim,ChatAndServer,Auth"
+"src/Shared/Data" = "@file=DataAndSim,ChatAndServer,Auth,StartupPerf"
 "src/Shared/Chat.luau" = "@file=ChatAndServer"
 "src/Server" = "@file=ChatAndServer,Auth"
 "src/init.luau" = "@file=ChatAndServer,ProcessAndTypes"
@@ -60,11 +60,11 @@ benign_calls = ['Util\.Defer\.wait']
 "src/Shared/DefaultCommands" = "@file=DefaultCommands,GlobalAndPollCommands"
 "src/Shared/DefaultAddons" = "@file=DefaultCommands,GlobalAndPollCommands,KAI"
 "src/Shared/VIP" = "@file=DefaultCommands,GlobalAndPollCommands,GroupCatalog,ScriptedUGC"
-"src/Client/UI/init.luau" = "@file=UIEngine"
+"src/Client/UI/init.luau" = "@file=UIEngine,StartupPerf"
 "src/Client/UI/Classes" = "@file=UIEngine"
 "src/Client/Explorer/ExplorerOrder.luau" = "@file=UIEngine"
 "src/Client/CommandBar/CompletionData.luau" = "@file=CommandBar"
-"src/Client" = "@file=UIEngine,CommandBar,ClientDashboard,ScriptedUGC"
+"src/Client" = "@file=UIEngine,CommandBar,ClientDashboard,ScriptedUGC,StartupPerf"
 
 [lint]
 paths = ["model", "src", "test/unit", "test/runner", "test/sert.luau"]

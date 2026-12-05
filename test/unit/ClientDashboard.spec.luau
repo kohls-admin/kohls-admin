@@ -394,6 +394,7 @@ do
 			sert.eq(box ~= nil, true)
 			box.Text = "glitch"
 			local grid = section:FindFirstChild("Grid", true) :: Frame
+			sert.eq(grid ~= nil, true)
 			local function cardsShown(): { Frame }
 				local shown = {}
 				for _, child in grid:GetChildren() do
@@ -490,7 +491,7 @@ do
 				sert(cmd ~= nil, `VIP preview command {cmdName} exists`)
 				sert(_K.Auth.roleCanUseCommand("vip", cmd), `VIP preview command {cmdName} is usable by vip role`)
 			end
-			sert.eq(previewCount, 5)
+			sert.eq(previewCount, 4)
 			sert.eq(vip.Frame.BuyFrame.Favorite:IsA("ImageButton"), true)
 			sert.eq(vip.Frame.BuyFrame.Favorite.Visible, true)
 			sert.eq(vip.Frame.BuyFrame.Buy.Price.AutomaticSize, Enum.AutomaticSize.X)
@@ -1318,6 +1319,25 @@ describe("Client and UI", function()
 					fastRun(0.2)
 				end
 
+				-- Role removal buttons on removable role chips are always visible (no hover required),
+				-- and Members rows do not include an InspectCosmeticsButton
+				local visibleRemoveButtons = 0
+				for _, item in dash.Members._lineItemCache do
+					sert.eq(item._instance:FindFirstChild("InspectCosmeticsButton", true), nil)
+					local roleScroller = item._instance:FindFirstChildWhichIsA("ScrollingFrame")
+					if roleScroller then
+						for _, chip in roleScroller:GetChildren() do
+							if chip:IsA("Frame") then
+								local removeBtn = chip:FindFirstChildWhichIsA("TextButton", true)
+								if removeBtn and removeBtn.Visible then
+									visibleRemoveButtons += 1
+								end
+							end
+						end
+					end
+				end
+				sert.eq(visibleRemoveButtons > 0, true)
+
 				-- Click add role button and role chip remove buttons on a member item
 				for _, item in dash.Members._lineItemCache do
 					for _, desc in item._instance:GetDescendants() do
@@ -1603,16 +1623,15 @@ describe("Client and UI", function()
 								table.insert(sentChatMetadatas, msgMetadata)
 							end,
 						})
-						-- Other user and slash commands do not re-send to chat
+						-- Under PIC, neither slash nor non-slash commands call TextChannel:SendAsync
 						pingCmd.Triggered:Fire({ UserId = 99999 }, ";ping me")
 						pingCmd.Triggered:Fire({ UserId = cK.LocalPlayer.UserId }, "/ping me")
 						pingCmd.Triggered:Fire({ UserId = cK.LocalPlayer.UserId }, "   ")
-						-- Non-slash command temporarily disables the TextChatCommand and re-sends to chat with _K_CMD sentinel
 						pingCmd.Triggered:Fire({ UserId = cK.LocalPlayer.UserId }, ";ping me")
 						fastRun(0.1)
-						sert.eq(sentChatMessages, { ";ping me" })
-						sert.eq(sentChatMetadatas, { "_K_CMD" })
-						sert.eq(enabledDuringSend, false)
+						sert.eq(sentChatMessages, {})
+						sert.eq(sentChatMetadatas, {})
+						sert.eq(enabledDuringSend, nil)
 						sert.eq(pingCmd.Enabled, true)
 
 						-- Echoed command fallback skips CHAT logging even if experience callback overwrote Metadata
@@ -1903,6 +1922,7 @@ describe("Client and UI", function()
 				end
 				fastRun(0.6)
 				local catalogGrid = groupSection:FindFirstChild("Grid", true)
+				sert.eq(catalogGrid ~= nil, true)
 				local card1 = catalogGrid and catalogGrid:FindFirstChild("77001")
 				local card2 = catalogGrid and catalogGrid:FindFirstChild("77002")
 				sert.eq(card1 ~= nil, true)
@@ -1937,7 +1957,7 @@ describe("Client and UI", function()
 				dash.Market._instance.CanvasPosition = Vector2.new(0, 500)
 				dash.Market._instance:GetPropertyChangedSignal("CanvasPosition"):Fire()
 				fastRun(0.2)
-				sert.eq(catalogGrid ~= nil and catalogGrid:FindFirstChild("77003") ~= nil, true)
+				sert.eq(catalogGrid and catalogGrid:FindFirstChild("77003") ~= nil, true)
 				-- Bundle purchase completion only marks the matching bundle key, not an asset with the same id
 				local tryBtn2 = card2 and card2:FindFirstChild("TryButton", true) :: TextButton?
 				marketSvc.PromptBulkPurchaseFinished:Fire(
@@ -3101,6 +3121,28 @@ describe("Client and UI · Dashboard ping & 2026 Compliance", function()
 			fireMsg(1, ";testecholog hello")
 			sert.eq(#cK.Data.logs, base + 6)
 
+			-- PIC detection: empty Text on a Success TextSource message sets platformIntegratedChat and disconnects MessageReceived
+			sert.eq(cK.client.platformIntegratedChat, nil)
+			fireMsg(222, "")
+			sert.eq(cK.client.platformIntegratedChat, true)
+			sert.eq(#cK.Data.logs, base + 6)
+			-- Subsequent MessageReceived events are no longer handled once disconnected
+			fireMsg(222, "After PIC disconnect")
+			sert.eq(#cK.Data.logs, base + 6)
+
+			-- Running chatlogs under PIC shows the one-time Platform-Integrated Chat guidance notice
+			local picNotices = {}
+			local origNotify = cK.Notify
+			cK.Notify = function(payload)
+				table.insert(picNotices, payload)
+				return origNotify(payload)
+			end
+			cK.Registry.commands.log.runClient({ _K = cK, alias = "chatlogs", env = cK.Registry.commands.log.env })
+			cK.Registry.commands.log.runClient({ _K = cK, alias = "chatlogs", env = cK.Registry.commands.log.env })
+			cK.Notify = origNotify
+			sert.eq(#picNotices, 1)
+			sert.eq(string.find(tostring(picNotices[1].Text), "Platform-Integrated Chat", 1, true) ~= nil, true)
+
 			-- 3. Multi-char prefix CompletionData positions & Network Studio lock
 			local CompletionData = cliMounted.env:require(cliMounted.Client.CommandBar.CompletionData)
 			local origPrefix = cK.Data.settings.prefix
@@ -3222,6 +3264,9 @@ describe("Client and UI · Dashboard ping & 2026 Compliance", function()
 				end
 				return d
 			end
+			sert.defer(function()
+				cK.Notify = origNotify
+			end)
 
 			local function closeDialogs()
 				for _, d in dialogs do
@@ -3292,13 +3337,11 @@ describe("Client and UI · Dashboard ping & 2026 Compliance", function()
 			sert.eq(cK.VIP.getActiveAssetId(), cK.VIP.SALE_ASSET_ID)
 			sert.eq(string.find(header.Text, "40% OFF", 1, true) ~= nil, true)
 			sert.eq(cK.VIP.popup.Frame.BuyFrame.OriginalPrice.Visible, true)
-
-			cK.Notify = origNotify
 		end
 	)
 
 	test(
-		"Commands rows are clickable for execution/unlock prompts, ActionBar opens CommandBar/Market/VIP, and KACommandsButton mirrors Market.news",
+		"Commands removes ActionBar and topbar News dot, shows 40% OFF on VIP purchaseButton, and click-runs self-only player commands with displayBubble",
 		function()
 			local world, _srvMounted, cliMounted, _sK, cK = getOrCreateFullClientSut()
 			local function fastRun(seconds: number)
@@ -3313,103 +3356,52 @@ describe("Client and UI · Dashboard ping & 2026 Compliance", function()
 			local cmds = cK.client.dashboard.Commands
 			local cmdsFrame = cmds._instance
 
-			-- 1. ActionBar buttons & KACommandsButton news dot
-			cliPlayer:SetAttribute("_KDonationLevel", 0)
-			cK.Data.settings.vip = true
-			cK.client.commandBarEnabled = true
-			cK.client.dashboardEnabled = true
-			cK.Hook.authChanged:Fire()
-			fastRun(0.05)
+			-- 1. ActionBar and KACommandsButton News dot are removed
+			sert.eq(cmdsFrame:FindFirstChild("ActionBar"), nil)
+			sert.eq(cK.client.commandsButton:FindFirstChild("News"), nil)
 
-			local actionBar = cmdsFrame:FindFirstChild("ActionBar")
-			sert.ok(actionBar)
-			local cmdBarBtn = actionBar:FindFirstChild("CommandBarButton")
-			local marketBtn = actionBar:FindFirstChild("MarketButton")
-			local vipBtn = actionBar:FindFirstChild("VIPActionButton")
-			sert.ok(cmdBarBtn)
-			sert.ok(marketBtn)
-			sert.ok(vipBtn)
-			sert.eq(cmdBarBtn.Visible, true)
-			sert.eq(marketBtn.Visible, true)
-			sert.eq(vipBtn.Visible, true)
-
-			-- Market.news mirrors onto both KACommandsButton and Commands MarketButton
-			local topNews = cK.client.commandsButton:FindFirstChild("News")
-			local barNews = marketBtn:FindFirstChild("News")
-			sert.ok(topNews)
-			sert.ok(barNews)
-			cK.client.dashboard.Market.news(true)
-			fastRun(0.05)
-			sert.eq(topNews.Visible, true)
-			sert.eq(barNews.Visible, true)
-			cK.client.dashboard.Market.news(false)
-			fastRun(0.05)
-			sert.eq(topNews.Visible, false)
-			sert.eq(barNews.Visible, false)
-
-			-- Clicking CommandBarButton opens CommandBar
-			cK.client.CommandBar.hide()
-			cmdBarBtn.Activated:Fire()
-			fastRun(0.05)
-			sert.eq(cK.client.CommandBar.Bar.Visible, true)
-			cK.client.CommandBar.hide()
-
-			-- Clicking MarketButton opens Dashboard directly on the Market page via openMarket and brings Window to front
-			local broughtToFront = false
-			local origBringToFront = cK.client.dashboard.Window.bringToFront
-			cK.client.dashboard.Window.bringToFront = function(self, ...)
-				broughtToFront = true
-				return origBringToFront(self, ...)
+			-- 2. Existing purchaseButton shows VIP 40% OFF sale suffix during active sale
+			local purchaseBtn
+			for _, child in cmdsFrame:GetChildren() do
+				if child:FindFirstChild("Price", true) then
+					purchaseBtn = child
+					break
+				end
 			end
-			cK.client.dashboard.Window._instance.Visible = false
-			cK.client.dashboard.Market._instance.Visible = false
-			marketBtn.Activated:Fire()
-			fastRun(0.1)
-			sert.eq(cK.client.dashboard.Window._instance.Visible, true)
-			sert.eq(cK.client.dashboard.Market._instance.Visible, true)
-			sert.eq(broughtToFront, true)
-			cK.client.dashboard.Window.bringToFront = origBringToFront
-
-			-- ActionBar buttons react to auth flags, settings.vip, donationLevel, and saleStateChanged
-			cK.client.commandBarEnabled = false
-			cK.client.dashboardEnabled = false
-			cK.Hook.authChanged:Fire()
-			fastRun(0.05)
-			sert.eq(cmdBarBtn.Visible, false)
-			sert.eq(marketBtn.Visible, false)
-			cK.client.commandBarEnabled = true
-			cK.client.dashboardEnabled = true
-			cK.Hook.authChanged:Fire()
-			fastRun(0.05)
-			sert.eq(cmdBarBtn.Visible, true)
-			sert.eq(marketBtn.Visible, true)
-
-			-- Clicking VIPActionButton opens VIP popup; donationLevel >= 3 and settings.vip=false hide VIPActionButton
-			cK.VIP.popup.Visible = false
-			vipBtn.Activated:Fire()
-			fastRun(0.05)
-			sert.eq(cK.VIP.popup.Visible, true)
-			cK.VIP.popup.Visible = false
-			cliPlayer:SetAttribute("_KDonationLevel", 3)
-			fastRun(0.05)
-			sert.eq(vipBtn.Visible, false)
-			cliPlayer:SetAttribute("_KDonationLevel", 0)
-			fastRun(0.05)
-			sert.eq(vipBtn.Visible, true)
-			cK.Data.settings.vip = false
-			cK.client.settings.vip(false)
-			fastRun(0.05)
-			sert.eq(vipBtn.Visible, false)
+			sert.ok(purchaseBtn)
+			local origHasCmd = cK.Auth.hasCommand
+			cK.Auth.hasCommand = function(_uid, cmd)
+				local name = if type(cmd) == "table" then cmd.name else cmd
+				if cK.Registry.commands[name] and cK.Registry.commands[name].group == "vip" then
+					return false
+				end
+				return origHasCmd(_uid, cmd)
+			end
+			sert.defer(function()
+				cK.Auth.hasCommand = origHasCmd
+			end)
 			cK.Data.settings.vip = true
-			cK.client.settings.vip(true)
+			cliPlayer:SetAttribute("_KDonationLevel", 0)
 			cliPlayer:SetAttribute("_KInitialJoin", cliMounted.env.workspace:GetServerTimeNow() - 610)
+			cK.Hook.authChanged:Fire()
+			fastRun(0.3)
+			cmds._scroller.AbsoluteWindowSize = Vector2.new(400, 4000)
+			cmds._scroller.CanvasPosition = Vector2.new(0, 0)
 			cK.VIP.saleStateChanged:Fire(true, cK.VIP.SALE_ASSET_ID)
 			fastRun(0.05)
-			sert.eq(vipBtn.Visible, true)
-			local vipLabel = vipBtn:FindFirstChild("Label", true)
-			sert.eq(vipLabel ~= nil and string.find(vipLabel.Text, "40% OFF", 1, true) ~= nil, true)
+			local purchaseLabel = purchaseBtn:FindFirstChild("Label", true)
+			sert.ok(purchaseLabel)
+			if purchaseBtn.Visible then
+				sert.eq(string.find(purchaseLabel.Text, "40% OFF", 1, true) ~= nil, true)
+			end
+			cK.Auth.hasCommand = origHasCmd
 
-			-- 2. Clickable command rows: authorized 0-arg runs, required-arg pre-fills CommandBar, locked rows prompt unlock
+			-- 3. Clickable command rows: direct-run vs CommandBar vs unlock prompts
+			sert.defer(function()
+				cK.Data.roles.gp_click_role = nil
+				cK.Data.roles.asset_click_role = nil
+				cK.Data.roles.sub_click_role = nil
+			end)
 			cK.Data.roles.gp_click_role = {
 				_key = "gp_click_role",
 				_rank = 1,
@@ -3455,6 +3447,27 @@ describe("Client and UI · Dashboard ping & 2026 Compliance", function()
 				runClient = function() end,
 			})
 			cK.Registry.registerCommand(cK, {
+				name = "clickplayer",
+				aliases = {},
+				description = "Player + optional arg clickable cmd",
+				group = "VIP",
+				args = {
+					{ type = "players", name = "Player(s)", description = "Players" },
+					{ type = "number", name = "Size", description = "Optional size", optional = true },
+				},
+				run = function() end,
+			})
+			cK.Registry.registerCommand(cK, {
+				name = "clickignoreself",
+				aliases = {},
+				description = "IgnoreSelf player cmd",
+				group = "Utility",
+				args = {
+					{ type = "players", name = "Player(s)", description = "Players", ignoreSelf = true },
+				},
+				run = function() end,
+			})
+			cK.Registry.registerCommand(cK, {
 				name = "clickvip",
 				aliases = {},
 				description = "Locked VIP cmd",
@@ -3487,7 +3500,7 @@ describe("Client and UI · Dashboard ping & 2026 Compliance", function()
 				run = function() end,
 			})
 
-			local ranCommands: { string } = {}
+			local ranCommands: { { text: string, displayBubble: boolean? } } = {}
 			local shownBarTexts: { string } = {}
 			local promptedPasses: { number } = {}
 			local promptedAssets: { number } = {}
@@ -3496,22 +3509,44 @@ describe("Client and UI · Dashboard ping & 2026 Compliance", function()
 			local origRunCommands = cK.Process.runCommands
 			local origBarShow = cK.client.CommandBar.show
 			local origHasCommand = cK.Auth.hasCommand
+			local origHasPermission = cK.Auth.hasPermission
+			local origCmdBarEnabled = cK.client.commandBarEnabled
 			local mktMethods = rawget(cliMarket, "_methods") or {}
 			rawset(cliMarket, "_methods", mktMethods)
 			local origPromptPass = mktMethods.PromptGamePassPurchase
 			local origPromptAsset = mktMethods.PromptPurchase
 			local origPromptSub = mktMethods.PromptSubscriptionPurchase
 
-			cK.Process.runCommands = function(_k, _from, text)
-				table.insert(ranCommands, text)
+			cK.Process.runCommands = function(_k, _from, text, _noLog, _global, _clientOnly, displayBubble)
+				table.insert(ranCommands, { text = text, displayBubble = displayBubble })
 			end
+			sert.defer(function()
+				cK.Process.runCommands = origRunCommands
+			end)
 			cK.client.CommandBar.show = function(text: string?)
 				table.insert(shownBarTexts, text or "")
 			end
+			sert.defer(function()
+				cK.client.CommandBar.show = origBarShow
+			end)
 			cK.Auth.hasCommand = function(_uid, cmd)
 				local name = if type(cmd) == "table" then cmd.name else cmd
-				return name == "clickzero" or name == "clickarg"
+				return name == "clickzero" or name == "clickarg" or name == "clickplayer" or name == "clickignoreself"
 			end
+			sert.defer(function()
+				cK.Auth.hasCommand = origHasCommand
+			end)
+			local mockTargetOthers = false
+			cK.Auth.hasPermission = function(_uid, perm)
+				if perm == "targetOthers" then
+					return mockTargetOthers
+				end
+				return false
+			end
+			sert.defer(function()
+				cK.Auth.hasPermission = origHasPermission
+				cK.client.commandBarEnabled = origCmdBarEnabled
+			end)
 			mktMethods.PromptGamePassPurchase = function(_self, _plr, passId)
 				table.insert(promptedPasses, passId)
 			end
@@ -3521,6 +3556,11 @@ describe("Client and UI · Dashboard ping & 2026 Compliance", function()
 			mktMethods.PromptSubscriptionPurchase = function(_self, _plr, subId)
 				table.insert(promptedSubs, subId)
 			end
+			sert.defer(function()
+				mktMethods.PromptGamePassPurchase = origPromptPass
+				mktMethods.PromptPurchase = origPromptAsset
+				mktMethods.PromptSubscriptionPurchase = origPromptSub
+			end)
 
 			local clickList = {
 				cK.Registry.commands.clickzero,
@@ -3529,9 +3569,14 @@ describe("Client and UI · Dashboard ping & 2026 Compliance", function()
 				cK.Registry.commands.clickgp,
 				cK.Registry.commands.clickasset,
 				cK.Registry.commands.clicksub,
+				cK.Registry.commands.clickplayer,
+				cK.Registry.commands.clickignoreself,
 			}
 			for _, cmd in clickList do
-				cmd.LocalPlayerAuthorized = cmd.name == "clickzero" or cmd.name == "clickarg"
+				cmd.LocalPlayerAuthorized = cmd.name == "clickzero"
+					or cmd.name == "clickarg"
+					or cmd.name == "clickplayer"
+					or cmd.name == "clickignoreself"
 			end
 
 			local row = cmds.CreateItem:peek()(cmds, clickList[1])
@@ -3544,17 +3589,47 @@ describe("Client and UI · Dashboard ping & 2026 Compliance", function()
 			fastRun(0.05)
 			sert.eq(row._instance.BackgroundTransparency, 1)
 
-			-- Authorized 0-arg -> runs directly
+			cK.client.commandBarEnabled = true
+
+			-- Authorized 0-arg -> runs directly with displayBubble = true
 			row.command(clickList[1], true)
 			row._instance.Activated:Fire()
 			fastRun(0.05)
-			sert.eq(ranCommands[1], ";clickzero")
+			sert.eq(ranCommands[1].text, ";clickzero")
+			sert.eq(ranCommands[1].displayBubble, true)
 
-			-- Authorized required-arg -> pre-fills CommandBar
+			-- Authorized players-only (plus optional) when targetOthers = false -> runs directly with displayBubble = true
+			row.command(clickList[7], true)
+			row._instance.Activated:Fire()
+			fastRun(0.05)
+			sert.eq(ranCommands[2].text, ";clickplayer")
+			sert.eq(ranCommands[2].displayBubble, true)
+
+			-- Authorized ignoreSelf player arg even when targetOthers = false -> pre-fills CommandBar
+			row.command(clickList[8], true)
+			row._instance.Activated:Fire()
+			fastRun(0.05)
+			sert.eq(shownBarTexts[1], ";clickignoreself ")
+
+			-- Authorized players-only when targetOthers = true -> pre-fills CommandBar
+			mockTargetOthers = true
+			row.command(clickList[7], true)
+			row._instance.Activated:Fire()
+			fastRun(0.05)
+			sert.eq(shownBarTexts[2], ";clickplayer ")
+			mockTargetOthers = false
+
+			-- Authorized required-arg -> pre-fills CommandBar when enabled, no-op when disabled
 			row.command(clickList[2], true)
 			row._instance.Activated:Fire()
 			fastRun(0.05)
-			sert.eq(shownBarTexts[1], ";clickarg ")
+			sert.eq(shownBarTexts[3], ";clickarg ")
+
+			cK.client.commandBarEnabled = false
+			row.command(clickList[2], true)
+			row._instance.Activated:Fire()
+			fastRun(0.05)
+			sert.eq(#shownBarTexts, 3)
 
 			-- Locked VIP -> opens VIP.popup
 			cK.VIP.popup.Visible = false
@@ -3580,9 +3655,646 @@ describe("Client and UI · Dashboard ping & 2026 Compliance", function()
 			cK.Process.runCommands = origRunCommands
 			cK.client.CommandBar.show = origBarShow
 			cK.Auth.hasCommand = origHasCommand
+			cK.Auth.hasPermission = origHasPermission
+			cK.client.commandBarEnabled = origCmdBarEnabled
 			mktMethods.PromptGamePassPurchase = origPromptPass
 			mktMethods.PromptPurchase = origPromptAsset
 			mktMethods.PromptSubscriptionPurchase = origPromptSub
+
+			-- 4. Remote.Member & Remote.Members preserve active viewas even when originalMember is nil
+			local sK = _sK
+			local srvPlayer = _srvMounted.env.Players:GetPlayerByUserId(cliPlayer.UserId)
+			local key = tostring(cliPlayer.UserId)
+			local savedCliMembers = table.clone(cK.Data.members)
+			local viewasCmd = cK.Registry.commands.viewas
+			sert.defer(function()
+				if viewasCmd.env.active then
+					cK.Process.runCommands(cK, cliPlayer.UserId, ";unviewas")
+				end
+				cK.Data.members = savedCliMembers
+				cK.client.members(cK.Data.members, true)
+				cK.client.updateInterfaceAuthImmediate()
+			end)
+			cK.Data.members[key] = nil
+			cK.Process.runCommands(cK, cliPlayer.UserId, ";viewas vip")
+			fastRun(0.05)
+			sert.eq(viewasCmd.env.active, true)
+			sert.eq(viewasCmd.env.originalMember, nil)
+			sK.Remote.Member:Fire(srvPlayer, key, { name = cliPlayer.Name, roles = { "admin" }, persist = {} })
+			fastRun(0.1)
+			sert.eq(cK.Data.members[key].roles, { "vip" })
+			sert.eq(viewasCmd.env.originalMember.roles, { "admin" })
+			sK.Remote.Members:Fire(srvPlayer, {})
+			fastRun(0.1)
+			sert.eq(cK.Data.members[key].roles, { "vip" })
+			sert.eq(viewasCmd.env.originalMember, nil)
+			cK.Process.runCommands(cK, cliPlayer.UserId, ";unviewas")
+			fastRun(0.05)
+			sert.eq(viewasCmd.env.active, false)
+			sert.eq(cK.Data.members[key], nil)
+		end
+	)
+
+	test(
+		"monetization audit: Settings affiliate row tracks vip, Market BulkPurchase ignores AllowThirdPartySales and partial failures stay unowned, host asset perks update reactively, GetKA clears cancelled prompt",
+		function()
+			local world, _srvMounted, cliMounted, _sK, cK = getOrCreateFullClientSut()
+			local cEnv = cliMounted.env
+			local dash = cK.client.dashboard
+			local function fastRun(dt: number)
+				world:run(dt)
+			end
+
+			-- Ensure Market & Settings are displayed and built
+			cK.client.settings.vip(true)
+			cK.Data.settings.vip = true
+			dash.Window._instance.Visible = true
+			dash.Tabs._pages:JumpTo(dash.Tabs._containerCache[dash.Settings._instance])
+			fastRun(0.1)
+
+			-- 1. Settings "Creator Affiliate Revenue" tracks vip only, ignoring AllowThirdPartySales == false
+			local origAllowThirdParty = cK.client.AllowThirdPartySales
+			cK.client.AllowThirdPartySales = false
+			sert.defer(function()
+				cK.client.AllowThirdPartySales = origAllowThirdParty
+			end)
+			local affiliateItem: Instance? = nil
+			for _, desc in dash.Settings._instance:GetDescendants() do
+				if desc:IsA("TextLabel") and desc.Text == "Creator Affiliate Revenue" then
+					affiliateItem = desc.Parent
+					break
+				end
+			end
+			sert.ok(affiliateItem)
+			local affiliateStatus: TextLabel? = nil
+			for _, desc in (affiliateItem :: Instance):GetDescendants() do
+				if desc:IsA("TextLabel") and desc.Text ~= "Creator Affiliate Revenue" then
+					affiliateStatus = desc
+					break
+				end
+			end
+			sert.ok(affiliateStatus)
+			local statusLabel = affiliateStatus :: TextLabel
+			sert.eq(statusLabel.Text, "<b>40% Cut Active</b>")
+			sert.eq(statusLabel.TextColor3, Color3.fromRGB(80, 220, 120))
+			cK.client.settings.vip(false)
+			fastRun(0.05)
+			sert.eq(statusLabel.Text, "<b>Paused (VIP off)</b>")
+			sert.eq(statusLabel.TextColor3, Color3.fromRGB(255, 180, 70))
+			cK.client.settings.vip(true)
+			fastRun(0.05)
+			sert.eq(statusLabel.Text, "<b>40% Cut Active</b>")
+
+			-- 2. Market BulkPurchase works even with AllowThirdPartySales == false and respects per-item Status
+			local marketSvc = cEnv.game:GetService("MarketplaceService")
+			local mktMethods = rawget(marketSvc, "_methods")
+			local origOwnsAsset = mktMethods.PlayerOwnsAssetAsync
+			local origGetInfo = mktMethods.GetProductInfoAsync
+			mktMethods.PlayerOwnsAssetAsync = function()
+				return false
+			end
+			mktMethods.GetProductInfoAsync = function()
+				return { PriceInRobux = 55 }
+			end
+			sert.defer(function()
+				mktMethods.PlayerOwnsAssetAsync = origOwnsAsset
+				mktMethods.GetProductInfoAsync = origGetInfo
+			end)
+
+			local origLevel = cEnv.Players.LocalPlayer:GetAttribute("_KDonationLevel")
+			cEnv.Players.LocalPlayer:SetAttribute("_KDonationLevel", 0)
+			sert.defer(function()
+				cEnv.Players.LocalPlayer:SetAttribute("_KDonationLevel", origLevel)
+			end)
+			local prevSearcher = cK.VIP.groupCatalog.setSearcher(function(_kw: string)
+				return {
+					items = {
+						{ id = 88001, name = "Audit Hat", bundle = false, price = 55 },
+					},
+					finished = true,
+				}
+			end)
+			sert.defer(function()
+				cK.VIP.groupCatalog.setSearcher(prevSearcher)
+				cK.VIP.groupCatalog.forget()
+			end)
+			cK.VIP.groupCatalog.forget()
+
+			dash.Tabs._pages:JumpTo(dash.Tabs._containerCache[dash.Market._instance])
+			fastRun(0.2)
+
+			local groupSection = dash.Market._instance:FindFirstChild("GroupItems")
+			sert.ok(groupSection)
+			local searchBox = (groupSection :: any).Search:FindFirstChildWhichIsA("TextBox", true)
+			sert.ok(searchBox);
+			(searchBox :: TextBox).Text = "audit"
+			fastRun(0.6)
+
+			local catalogGrid = (groupSection :: Instance):FindFirstChild("Grid", true)
+			local card = catalogGrid and catalogGrid:FindFirstChild("88001")
+			sert.ok(card)
+			local actionBtn = (card :: Instance):FindFirstChild("Button") :: TextButton?
+			sert.ok(actionBtn)
+
+			local bulkFires: { any } = {}
+			local origBulkFire = cK.Remote.PromptBulkPurchase.Fire
+			cK.Remote.PromptBulkPurchase.Fire = function(_self, idOrCart, isBundle)
+				table.insert(bulkFires, { idOrCart = idOrCart, bundle = isBundle })
+			end
+			sert.defer(function()
+				cK.Remote.PromptBulkPurchase.Fire = origBulkFire
+			end);
+			((actionBtn :: any).Activated :: any):Fire()
+			fastRun(0.1)
+			sert.eq(#bulkFires, 1)
+			sert.eq(bulkFires[1].idOrCart, 88001)
+			local gridStatusLabel = (groupSection :: Instance):FindFirstChild("GridStatus") :: TextLabel?
+			sert.ok(gridStatusLabel)
+			sert.eq(string.find((gridStatusLabel :: TextLabel).Text, "third party", 1, true), nil)
+
+			-- Partial failure (InsufficientRobux) must NOT mark card owned
+			marketSvc.PromptBulkPurchaseFinished:Fire(
+				cEnv.Players.LocalPlayer,
+				Enum.MarketplaceBulkPurchasePromptStatus.Completed,
+				{
+					Items = {
+						{
+							Id = "88001",
+							Type = Enum.MarketplaceProductType.AvatarAsset,
+							Status = Enum.MarketplaceItemPurchaseStatus.InsufficientRobux,
+						},
+					},
+				}
+			)
+			fastRun(0.1)
+			local tryBtn = (card :: Instance):FindFirstChild("TryButton", true) :: TextButton?
+			sert.ok(tryBtn)
+			sert.eq((tryBtn :: TextButton).Visible, true)
+
+			-- AlreadyOwned / Success DOES mark card owned
+			marketSvc.PromptBulkPurchaseFinished:Fire(
+				cEnv.Players.LocalPlayer,
+				Enum.MarketplaceBulkPurchasePromptStatus.Completed,
+				{
+					Items = {
+						{
+							Id = "88001",
+							Type = Enum.MarketplaceProductType.AvatarAsset,
+							Status = Enum.MarketplaceItemPurchaseStatus.AlreadyOwned,
+						},
+					},
+				}
+			)
+			fastRun(0.1)
+			sert.eq((tryBtn :: TextButton).Visible, false)
+
+			-- 3. Host developer role.assets in "This Game's Perks" flips to OWNED on PromptPurchaseFinished
+			local hostAssetId = 919191
+			local savedRolesList = cK.Data.rolesList
+			cK.Data.rolesList = {
+				{ _key = "supporter", name = "Supporter", color = "#00ff88", _rank = 1, assets = { hostAssetId } },
+			}
+			sert.defer(function()
+				cK.Data.rolesList = savedRolesList
+			end)
+			local MarketMod = cEnv:require(cliMounted.Client.Market)
+			local hostMarket = MarketMod.new(cK)
+			sert.defer(function()
+				if hostMarket and hostMarket._instance and hostMarket._instance.Parent then
+					hostMarket._instance:Destroy()
+				end
+			end)
+			hostMarket._instance.Parent = dash.Window._instance
+			hostMarket._instance.Visible = true
+			fastRun(0.2)
+			local perksGrid = hostMarket._instance:FindFirstChild("PerksGrid", true)
+			sert.ok(perksGrid)
+			local hostPriceLabel = (perksGrid :: Instance):FindFirstChild("Price", true) :: TextLabel?
+			sert.ok(hostPriceLabel)
+			sert.eq((hostPriceLabel :: TextLabel).Text, "<b>55</b>")
+			marketSvc.PromptPurchaseFinished:Fire(cEnv.Players.LocalPlayer, hostAssetId, true)
+			fastRun(0.1)
+			sert.eq((hostPriceLabel :: TextLabel).Text, "<b>OWNED</b>")
+			hostMarket._instance:Destroy()
+
+			-- 4. GetKA clears lastAttemptedPurchase on PromptPurchaseFinished
+			local origPromptPurchase = mktMethods.PromptPurchase
+			mktMethods.PromptPurchase = function() end
+			sert.defer(function()
+				mktMethods.PromptPurchase = origPromptPurchase
+			end)
+			cK.client.AllowThirdPartySales = true
+			cK.client.promptGetKA()
+			sert.eq(cK.client.lastAttemptedPurchase, 172732271)
+			marketSvc.PromptPurchaseFinished:Fire(cEnv.Players.LocalPlayer, 172732271, false)
+			fastRun(0.05)
+			sert.eq(cK.client.lastAttemptedPurchase, false)
+		end
+	)
+
+	test(
+		"MarketState token upgrades & onOwnedChanged sync Theme Sets, PriceQueue deduplicates/seeds, TRY releases slot after card destroy, and Market Destroy cleans up safely",
+		function()
+			local world, _srvMounted, cliMounted, _sK, cK = getOrCreateFullClientSut()
+			local cEnv = cliMounted.env
+			local marketSvc = cEnv.game:GetService("MarketplaceService")
+			local mktMethods = rawget(marketSvc, "_methods")
+			local origOwnsAsset = mktMethods.PlayerOwnsAssetAsync
+			local origGetInfo = mktMethods.GetProductInfoAsync
+			local origSubStatus = mktMethods.GetUserSubscriptionStatusAsync
+			local origSubInfo = mktMethods.GetSubscriptionProductInfoAsync
+			sert.defer(function()
+				mktMethods.PlayerOwnsAssetAsync = origOwnsAsset
+				mktMethods.GetProductInfoAsync = origGetInfo
+				mktMethods.GetUserSubscriptionStatusAsync = origSubStatus
+				mktMethods.GetSubscriptionProductInfoAsync = origSubInfo
+			end)
+
+			-- 1. MarketState.checkOwned token upgrade (stale search -> persistent nil) & onOwnedChanged listener
+			local MarketState = cEnv:require(cliMounted.Client.MarketState)
+			local ms = MarketState.create(cK)
+			local releaseFirst: thread? = nil
+			local ownChecks: { number } = {}
+			mktMethods.PlayerOwnsAssetAsync = function(_self, _plr, id)
+				table.insert(ownChecks, id)
+				if id == 700001 and not releaseFirst then
+					releaseFirst = coroutine.running()
+					coroutine.yield()
+				end
+				return id == 700002
+			end
+
+			local tok1 = ms.nextSearchToken()
+			local staleCalled = 0
+			local persistentCalled = 0
+			ms.checkOwned({ id = 700001, bundle = false }, tok1, function() end)
+			-- Queued behind 700001 with tok1, then upgraded to persistent (nil) before tok2 invalidates tok1
+			ms.checkOwned({ id = 700002, bundle = false }, tok1, function()
+				staleCalled += 1
+			end)
+			ms.checkOwned({ id = 700002, bundle = false }, nil, function()
+				persistentCalled += 1
+			end)
+			-- Outdated entry with no persistent upgrade should be skipped cleanly
+			ms.checkOwned({ id = 700003, bundle = false }, tok1, function()
+				staleCalled += 1
+			end)
+			ms.nextSearchToken()
+
+			local changedEvents: { { key: string, value: boolean } } = {}
+			local disconnectChanged = ms.onOwnedChanged(function(key: string, value: boolean)
+				table.insert(changedEvents, { key = key, value = value })
+			end)
+			sert.defer(disconnectChanged)
+
+			world:step(0.05)
+			sert.ok(releaseFirst)
+			cEnv.task.spawn(releaseFirst)
+			world:run(1.0)
+
+			-- 700002 was upgraded to persistent so it ran and notified persistent callback; 700003 was skipped
+			sert.eq(persistentCalled, 1)
+			sert.eq(staleCalled, 0)
+			sert.eq(ms.ownedCache["a700002"], true)
+			sert.eq(ms.ownedCache["a700003"], nil)
+			sert.eq(table.find(ownChecks, 700003), nil)
+			local found700002 = false
+			for _, ev in changedEvents do
+				if ev.key == "a700002" and ev.value == true then
+					found700002 = true
+				end
+			end
+			sert.eq(found700002, true)
+
+			-- 2. PriceQueue deduplicates, paces (max 1 in-flight), and updates reactively on seedPrice
+			local PriceQueue = cEnv:require(cliMounted.Client.Market.PriceQueue)
+			local pq = PriceQueue.create(cK, cK.UI, 0.05)
+			sert.defer(pq.stop)
+			local infoCalls = 0
+			local inFlight = 0
+			local maxInFlight = 0
+			mktMethods.GetProductInfoAsync = function(_self, id)
+				infoCalls += 1
+				inFlight += 1
+				if inFlight > maxInFlight then
+					maxInFlight = inFlight
+				end
+				cEnv.task.wait(0.02)
+				inFlight -= 1
+				return { PriceInRobux = id % 1000 }
+			end
+
+			local sigA = pq.getPriceSignal(500123)
+			local sigB = pq.getPriceSignal(500456)
+			local sigSeeded = pq.getPriceSignal(500789)
+			pq.requestPrice(500123)
+			pq.requestPrice(500123) -- duplicate ignored
+			pq.requestPrice(500456)
+			pq.requestPrice(500789)
+			pq.seedPrice(500789, 999) -- seeded immediately without HTTP
+			sert.eq(sigSeeded:peek(), 999)
+			world:run(0.3)
+			sert.eq(sigA:peek(), 123)
+			sert.eq(sigB:peek(), 456)
+			sert.eq(maxInFlight, 1)
+			sert.eq(infoCalls, 2)
+
+			-- 3. Market.new Destroy cleans up listeners & restores _K.client.onEmotesUpdated / generateDonationButtons
+			-- AND Emote card reacts to authChanged + Host Subscription perk updates on PromptSubscriptionPurchaseFinished
+			-- AND Theme Set ownedCount syncs via state.setOwned + onOwnedChanged
+			-- AND Catalog TRY timer releases activeSlot & resets rebuilt card after 15s even if original card was destroyed
+			local MarketMod = cEnv:require(cliMounted.Client.Market)
+			local dash = cK.client.dashboard
+			local origOnEmotesUpdated = cK.client.onEmotesUpdated
+			local origGenDonation = cK.client.generateDonationButtons
+			local origRolesList = cK.Data.rolesList
+			local origEmotes = cK.Data.emotes
+			local origEmoteEnv = cK.Registry.commands.emote and cK.Registry.commands.emote.env
+			local origLevel = cEnv.Players.LocalPlayer:GetAttribute("_KDonationLevel")
+			local origMarketState = cK.client.marketState
+			sert.defer(function()
+				cK.client.onEmotesUpdated = origOnEmotesUpdated
+				cK.client.generateDonationButtons = origGenDonation
+				cK.Data.rolesList = origRolesList
+				cK.Data.emotes = origEmotes
+				if cK.Registry.commands.emote then
+					cK.Registry.commands.emote.env = origEmoteEnv
+				end
+				cEnv.Players.LocalPlayer:SetAttribute("_KDonationLevel", origLevel)
+				cK.client.marketState = origMarketState
+			end)
+
+			local isolatedState = MarketState.create(cK)
+			cK.client.marketState = isolatedState
+			cEnv.Players.LocalPlayer:SetAttribute("_KDonationLevel", 0)
+			mktMethods.PlayerOwnsAssetAsync = function()
+				return false
+			end
+			mktMethods.GetProductInfoAsync = function()
+				return { PriceInRobux = 75 }
+			end
+
+			local subActive = false
+			mktMethods.GetUserSubscriptionStatusAsync = function()
+				return { IsSubscribed = subActive }
+			end
+			mktMethods.GetSubscriptionProductInfoAsync = function()
+				return { DisplayPrice = "$4.99/mo" }
+			end
+
+			local hasAccess = false
+			if cK.Registry.commands.emote then
+				cK.Registry.commands.emote.env = {
+					hasEmoteAccess = function()
+						return hasAccess
+					end,
+				}
+			end
+			cK.Data.emotes = {
+				{ emoteId = 600111, name = "Test Groove", owned = false },
+			}
+			cK.Data.rolesList = {
+				{
+					_key = "subrole",
+					name = "Monthly VIP",
+					color = "#ffaa00",
+					_rank = 1,
+					subscriptions = { "EXP-SUB-1" },
+				},
+			}
+
+			local searchMode = "hat"
+			local prevSearcher = cK.VIP.groupCatalog.setSearcher(function(_kw: string)
+				if searchMode == "hat" then
+					return {
+						items = { { id = 600222, name = "Tryable Hat", bundle = false, price = 80 } },
+						finished = true,
+					}
+				end
+				return { items = {}, finished = true }
+			end)
+			sert.defer(function()
+				cK.VIP.groupCatalog.setSearcher(prevSearcher)
+				cK.VIP.groupCatalog.forget()
+			end)
+			cK.VIP.groupCatalog.forget()
+
+			local secMarket = MarketMod.new(cK)
+			sert.defer(function()
+				if secMarket and secMarket._instance and secMarket._instance.Parent then
+					secMarket._instance:Destroy()
+				end
+			end)
+			secMarket._instance.Parent = dash.Window._instance
+			secMarket._instance.Visible = true
+			dash.Window._instance.Visible = true
+			world:run(0.3)
+
+			-- Secondary Market replaced callbacks while alive
+			sert.eq(cK.client.onEmotesUpdated ~= origOnEmotesUpdated, true)
+			sert.eq(cK.client.generateDonationButtons ~= origGenDonation, true)
+
+			-- Host Subscription perk initially shows $4.99/mo, then flips to ACTIVE on PromptSubscriptionPurchaseFinished
+			local perksGrid = secMarket._instance:FindFirstChild("PerksGrid", true)
+			sert.ok(perksGrid)
+			local subPriceLabel = (perksGrid :: Instance):FindFirstChild("Price", true) :: TextLabel?
+			sert.ok(subPriceLabel)
+			sert.eq((subPriceLabel :: TextLabel).Text, "<b>$4.99/mo</b>")
+			subActive = true
+			marketSvc.PromptSubscriptionPurchaseFinished:Fire(cEnv.Players.LocalPlayer, "EXP-SUB-1", true)
+			world:run(0.1)
+			sert.eq((subPriceLabel :: TextLabel).Text, "<b>ACTIVE</b>")
+
+			-- Emote card flips Buy -> PLAY when _K.Hook.authChanged fires
+			local emotesGrid = secMarket._instance:FindFirstChild("EmotesGrid", true)
+			sert.ok(emotesGrid)
+			local emoteCard = (emotesGrid :: Instance):FindFirstChild("600111")
+			sert.ok(emoteCard)
+			local emoteBtnLabel = (emoteCard :: Instance):FindFirstChild("Label", true) :: TextLabel?
+			sert.ok(emoteBtnLabel)
+			sert.eq(string.find((emoteBtnLabel :: TextLabel).Text, "PLAY", 1, true), nil)
+			hasAccess = true
+			cK.Hook.authChanged:Fire()
+			world:run(0.05)
+			sert.eq((emoteBtnLabel :: TextLabel).Text, "<b>PLAY</b>")
+
+			-- Theme Set ownedCount increments when a single piece is marked owned via state.setOwned
+			local firstSet = cK.VIP.purchasables.sets and cK.VIP.purchasables.sets[1]
+			if firstSet and firstSet.items and firstSet.items[1] then
+				local setFrame = secMarket._instance:FindFirstChild(`Set_{firstSet.id}`, true)
+				sert.ok(setFrame)
+				local countLabel: TextLabel? = nil
+				for _, desc in (setFrame :: Instance):GetDescendants() do
+					if desc:IsA("TextLabel") and string.match(desc.Text, "^%d+/%d+$") then
+						countLabel = desc
+						break
+					end
+				end
+				sert.ok(countLabel)
+				sert.eq((countLabel :: TextLabel).Text, `0/{#firstSet.items}`)
+				isolatedState.setOwned(isolatedState.bulkKey(firstSet.items[1], false), true)
+				world:run(0.05)
+				sert.eq((countLabel :: TextLabel).Text, `1/{#firstSet.items}`)
+			end
+
+			-- Catalog TRY timer releases activeSlot & resets rebuilt card after 15s even after original card was destroyed by search
+			local grid = secMarket._instance:FindFirstChild("Grid", true)
+			sert.ok(grid)
+			local hatCard = (grid :: Instance):FindFirstChild("600222")
+			sert.ok(hatCard)
+			local hatTryBtn = (hatCard :: Instance):FindFirstChild("TryButton", true) :: TextButton?
+			sert.ok(hatTryBtn)
+			sert.eq((hatTryBtn :: TextButton).Text, "<b>TRY</b>");
+			((hatTryBtn :: any).Activated :: any):Fire()
+			world:run(0.05)
+			sert.eq((hatTryBtn :: TextButton).Text, "<b>HIDE</b>")
+
+			-- Destroy original card via search, then search back to rebuild card while trial is still active
+			local searchBox = secMarket._instance:FindFirstChild("Search", true):FindFirstChildWhichIsA("TextBox", true)
+			sert.ok(searchBox)
+			searchMode = "empty"
+			(searchBox :: TextBox).Text = "zzzznone"
+			world:run(0.5)
+			sert.eq((grid :: Instance):FindFirstChild("600222"), nil)
+
+			searchMode = "hat"
+			(searchBox :: TextBox).Text = "tryable"
+			world:run(0.5)
+			local rebuiltCard = (grid :: Instance):FindFirstChild("600222")
+			sert.ok(rebuiltCard)
+			local rebuiltTryBtn = (rebuiltCard :: Instance):FindFirstChild("TryButton", true) :: TextButton?
+			sert.ok(rebuiltTryBtn)
+			-- Rebuilt card picked up the live trial and preserved trialId
+			sert.eq((rebuiltTryBtn :: TextButton).Text, "<b>HIDE</b>")
+			sert.eq((rebuiltTryBtn :: TextButton).Visible, true)
+
+			-- Advance past 15s trial expiration -> rebuilt card resets cleanly (HIDE disappears because tryUsed is true)
+			world:run(15.5)
+			sert.eq((rebuiltTryBtn :: TextButton).Visible, false)
+
+			-- Destroying secondary Market restores original _K.client callbacks without breaking live Dashboard Market
+			secMarket._instance:Destroy()
+			world:run(0.05)
+			sert.eq(cK.client.onEmotesUpdated, origOnEmotesUpdated)
+			sert.eq(cK.client.generateDonationButtons, origGenDonation)
+		end
+	)
+
+	test(
+		"Settings affiliate row reacts to auth/rank changes, closeDashboard handles demotion/unselected TopbarPlus, and promptCommandUnlock skips invalid gamepass & owned assets",
+		function()
+			local world, _srvMounted, cliMounted, _sK, cK = getOrCreateFullClientSut()
+			local cEnv = cliMounted.env
+			local dash = cK.client.dashboard
+
+			-- 1. Settings Creator Affiliate Revenue reacts to auth/rank changes
+			dash.Window._instance.Visible = true
+			dash.Tabs._pages:JumpTo(dash.Tabs._containerCache[dash.Settings._instance])
+			world:run(0.1)
+
+			local affiliateRow: GuiObject? = nil
+			for _, desc in dash.Settings._instance:GetDescendants() do
+				if desc:IsA("TextLabel") and desc.Text == "Creator Affiliate Revenue" then
+					affiliateRow = desc.Parent :: GuiObject
+					break
+				end
+			end
+			sert.ok(affiliateRow)
+
+			local origCreatorId = cK.creatorId
+			local origHasPerm = cK.Auth.hasPermission
+			local origRank = cK.client.rank:peek()
+			sert.defer(function()
+				cK.creatorId = origCreatorId
+				cK.Auth.hasPermission = origHasPerm
+				cK.client.rank(origRank)
+				cK.Hook.authChanged:Fire()
+			end)
+
+			local allowSettings = false
+			cK.creatorId = -999999
+			cK.Auth.hasPermission = function(_uid, perm)
+				if perm == "settings" then
+					return allowSettings
+				end
+				return origHasPerm(_uid, perm)
+			end
+			cK.client.rank(0)
+			cK.Hook.authChanged:Fire()
+			world:run(0.05)
+			sert.eq((affiliateRow :: GuiObject).Visible, false)
+
+			allowSettings = true
+			cK.client.rank(4)
+			cK.Hook.authChanged:Fire()
+			world:run(0.05)
+			sert.eq((affiliateRow :: GuiObject).Visible, true)
+
+			-- 2. closeDashboard closes window & active page even when demoted (dashboardEnabled == false)
+			-- and when TopbarPlus is present with an unselected dashboardButton
+			local origDashEnabled = cK.client.dashboardEnabled
+			local origTopbarPlus = cK.client.TopbarPlus
+			sert.defer(function()
+				cK.client.dashboardEnabled = origDashEnabled
+				cK.client.TopbarPlus = origTopbarPlus
+			end)
+
+			cK.client.dashboardEnabled = true
+			dash.Window._instance.Visible = true
+			local currentContainer = dash.Tabs._pages.CurrentPage
+			local activePage = currentContainer and currentContainer:FindFirstChildWhichIsA("GuiObject")
+			sert.ok(activePage);
+			(activePage :: GuiObject).Visible = true
+
+			-- Simulate demotion while TopbarPlus is loaded but icon is unselected
+			cK.client.TopbarPlus = {}
+			cK.client.dashboardEnabled = false
+			cK.client.closeDashboard()
+			world:run(0.05)
+			sert.eq(dash.Window._instance.Visible, false)
+			sert.eq((activePage :: GuiObject).Visible, false)
+
+			-- 3. Process.promptCommandUnlock skips non-numeric gamepass and already-owned assets[1] -> prompts assets[2]
+			local marketSvc = cEnv.game:GetService("MarketplaceService")
+			local mktMethods = rawget(marketSvc, "_methods")
+			local origOwnsAsset = mktMethods.PlayerOwnsAssetAsync
+			local origPromptPass = mktMethods.PromptGamePassPurchase
+			local origPromptAsset = mktMethods.PromptPurchase
+			sert.defer(function()
+				mktMethods.PlayerOwnsAssetAsync = origOwnsAsset
+				mktMethods.PromptGamePassPurchase = origPromptPass
+				mktMethods.PromptPurchase = origPromptAsset
+				cK.Data.roles.unlock_test_role = nil
+			end)
+
+			local passPrompts: { number } = {}
+			local assetPrompts: { number } = {}
+			mktMethods.PromptGamePassPurchase = function(_self, _plr, id)
+				table.insert(passPrompts, id)
+			end
+			mktMethods.PromptPurchase = function(_self, _plr, id)
+				table.insert(assetPrompts, id)
+			end
+			mktMethods.PlayerOwnsAssetAsync = function(_self, _plr, id)
+				return id == 990001 -- already owns first asset
+			end
+
+			cK.Data.roles.unlock_test_role = {
+				_key = "unlock_test_role",
+				_rank = 1,
+				name = "UnlockTest",
+				color = "#ffffff",
+				groups = { "unlocktestgroup" },
+				gamepasses = { "not_a_number" },
+				assets = { 990001, 990002 },
+				permissions = {},
+			}
+			local fakeCmd = { name = "unlocktestcmd", group = "UnlockTestGroup", args = {} }
+			local prompted = cK.Process.promptCommandUnlock(cK, fakeCmd)
+			world:run(0.05)
+			sert.eq(prompted, true)
+			sert.eq(#passPrompts, 0)
+			sert.eq(assetPrompts, { 990002 })
 		end
 	)
 

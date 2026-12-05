@@ -215,6 +215,7 @@ end
 UI.effect(UI.on(UI.Theme.Invalid, updateInvalidColor, true)):get()
 updateInvalidColor(UI.Theme.Invalid:peek())
 
+local FormatInput = require(script:WaitForChild("FormatInput"))
 local suggestionIndex = 1
 local suggestionLabels = {}
 
@@ -833,8 +834,12 @@ return {
 	updateCompletionData = updateCompletionData,
 	init = function(self, _K)
 		CommandBar.Parent = UI.TopbarFrame
-		_K.client.hotkeys.commandBar =
-			{ key = UI.signal(Enum.KeyCode.Semicolon), mods = UI.signal({}), callback = self.show }
+		if _K.client.hotkeys.commandBar then
+			_K.client.hotkeys.commandBar.callback = self.show
+		else
+			_K.client.hotkeys.commandBar =
+				{ key = UI.signal(Enum.KeyCode.Semicolon), mods = UI.signal({}), callback = self.show }
+		end
 		_K.client.CommandBarState = { validState, indicatorColor }
 
 		if initialized then
@@ -986,6 +991,7 @@ return {
 			return
 		end)
 
+		local formatInput = FormatInput.create(_K)
 		local updating = {}
 		local function updateInput(input: any, autocomplete: boolean?)
 			if updating[input] then
@@ -995,45 +1001,12 @@ return {
 
 			if autocomplete and currentCompletion and UserInputService:IsKeyDown(Enum.KeyCode.Tab) then
 				completeSuggestion()
-				updating[input] = false
+				updating[input] = nil
 				return
 			end
 
-			local prefix = _K.getCommandPrefix()
-			local prefixLen = #prefix
-			local text = input._input.Text
-
-			-- prepend prefix
-			if string.find(text, prefix, 1, true) ~= 1 then
-				input._input.CursorPosition += prefixLen
-				text = prefix .. text
-				input:SetValue(text)
-				input._input.CursorPosition += prefixLen
-			end
-
-			-- trim whitespace after prefix
-			local trimmed = prefix .. _K.Util.String.trimStart(string.sub(text, prefixLen + 1))
-			if trimmed ~= input._input.Text then
-				text = trimmed
-				input:SetValue(trimmed)
-			end
-
-			if text ~= prefix then
-				-- remove duplicate starting prefix
-				if
-					not string.find(prefix, "^%w")
-					and string.find(text, prefix, prefixLen + 1, true) == prefixLen + 1
-				then
-					text = string.sub(text, prefixLen + 1)
-					input:SetValue(text)
-				else
-					input.DisplayText(_K.Util.String.escapeRichText(text), true)
-				end
-			else
-				input.DisplayText(_K.Util.String.escapeRichText(text), true)
-			end
-
-			updating[input] = false
+			formatInput(input)
+			updating[input] = nil
 		end
 
 		_K.client.updateCommandInput = updateInput

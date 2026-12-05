@@ -1140,6 +1140,62 @@ end
 -- INIT --
 ----------
 
+local initializingStore = false
+local storeReadyWaiters: { thread } = {}
+
+function Data.beginInitialize()
+	if not Data.initialized then
+		initializingStore = true
+	end
+end
+
+local function waitForStoreReady()
+	if not initializingStore then
+		return
+	end
+	table.insert(storeReadyWaiters, coroutine.running())
+	coroutine.yield()
+end
+
+local function releaseStoreReady()
+	initializingStore = false
+	if #storeReadyWaiters == 0 then
+		return
+	end
+	local waiters = storeReadyWaiters
+	storeReadyWaiters = {}
+	for _, thread in waiters do
+		if coroutine.status(thread) == "suspended" then
+			task.spawn(thread)
+		end
+	end
+end
+
+local function runParallel(callbacks: { () -> () })
+	local remaining = #callbacks
+	if remaining == 0 then
+		return
+	end
+	local caller = coroutine.running()
+	local yielding = false
+	for _, callback in callbacks do
+		task.spawn(function()
+			local ok, err = pcall(callback)
+			if not ok then
+				warn("Data: Parallel task failed with error:", err)
+			end
+			remaining -= 1
+			if remaining == 0 and yielding and coroutine.status(caller) == "suspended" then
+				task.spawn(caller)
+			end
+		end)
+	end
+	if remaining > 0 then
+		yielding = true
+		coroutine.yield()
+	end
+end
+
 local logsLoading = false
 local logsUpdatedTime = 0
 
@@ -1148,8 +1204,13 @@ function Data.ensureLogsLoaded()
 		Data.logsLoaded = true
 		return
 	end
-	if not Data.canSave or Data.settings.saveLogs == false then
-		Data.logsLoaded = Data.initialized == true
+	waitForStoreReady()
+	if Data.logsLoaded or Data.SEPARATE_DATASTORE then
+		Data.logsLoaded = true
+		return
+	end
+	if Data.canSave ~= true or Data.settings.saveLogs == false then
+		Data.logsLoaded = Data.initialized == true and Data.canSave ~= nil
 		return
 	end
 	if logsLoading then
@@ -1159,39 +1220,61 @@ function Data.ensureLogsLoaded()
 		return
 	end
 	logsLoading = true
-	for i = 1, 4 do -- 4 shards
-		local okLogs, logs, metaLogs = Data.Store.getAsync("Logs_" .. i)
-		local metadata = if metaLogs then metaLogs:GetMetadata() else {}
-		local formatVersion = if okLogs and logs then (metadata.version or 0) else LOG_FORMAT_VERSION
-
-		if okLogs and logs and formatVersion <= 0 then
-			local success, ok = pcall(
-				(Z.migrate :: unknown) :: (...any) -> ...any,
-				Data.Schema.logsV0,
-				Data.Schema.logs,
-				logs,
-				migrateLogsV0
-			)
-			if success and ok then
-				logs = ok
-			elseif not success then
-				warn("[Kohl's Admin] Log migration failed, attempting standard load:", ok)
+	local okLoad, loadErr = pcall(function()
+		local shardResults: { { ok: boolean, logs: any, meta: any } } = {}
+		local shardTasks = table.create(4)
+		for i = 1, 4 do -- 4 shards fetched in parallel
+			shardTasks[i] = function()
+				local okLogs, logs, metaLogs = Data.Store.getAsync("Logs_" .. i)
+				shardResults[i] = { ok = okLogs, logs = logs, meta = metaLogs }
 			end
 		end
+		runParallel(shardTasks)
+		for i = 1, 4 do
+			local entry = shardResults[i]
+			if not entry then
+				continue
+			end
+			local okLogs, logs, metaLogs = entry.ok, entry.logs, entry.meta
+			local metadata = if metaLogs then metaLogs:GetMetadata() else {}
+			local formatVersion = if okLogs and logs then (metadata.version or 0) else LOG_FORMAT_VERSION
 
-		if okLogs and type(logs) == "buffer" then
-			SYNC.logs(Data.logs, logs)
+			if okLogs and logs and formatVersion <= 0 then
+				local success, ok = pcall(
+					(Z.migrate :: unknown) :: (...any) -> ...any,
+					Data.Schema.logsV0,
+					Data.Schema.logs,
+					logs,
+					migrateLogsV0
+				)
+				if success and ok then
+					logs = ok
+				elseif not success then
+					warn("[Kohl's Admin] Log migration failed, attempting standard load:", ok)
+				end
+			end
+
+			if okLogs and type(logs) == "buffer" then
+				SYNC.logs(Data.logs, logs)
+			end
+			logsUpdatedTime = math.max(if metaLogs then metaLogs.UpdatedTime else 0, logsUpdatedTime)
 		end
-		logsUpdatedTime = math.max(if metaLogs then metaLogs.UpdatedTime else 0, logsUpdatedTime)
-	end
-	lastSyncTime = math.max(lastSyncTime, logsUpdatedTime)
-	Data.logsLoaded = true
+		lastSyncTime = math.max(lastSyncTime, logsUpdatedTime)
+		Data.logsLoaded = true
+	end)
 	logsLoading = false
+	if not okLoad then
+		warn(`[Kohl's Admin] Failed to load logs: {loadErr}`)
+	end
 end
 
 local serversLoading = false
 
 function Data.ensureServersLoaded(silent: boolean?)
+	if Data.serversLoaded then
+		return
+	end
+	waitForStoreReady()
 	if Data.serversLoaded then
 		return
 	end
@@ -1205,24 +1288,29 @@ function Data.ensureServersLoaded(silent: boolean?)
 		return
 	end
 	serversLoading = true
-	local okServers, servers = Data.Store.getAsync("Servers")
-	if okServers and servers then
-		for k, v in servers do
-			if #v == 2 then
-				servers[k] = { k, v[1], v[2] }
+	local okLoad, loadErr = pcall(function()
+		local okServers, servers = Data.Store.getAsync("Servers")
+		if okServers and servers then
+			for k, v in servers do
+				if #v == 2 then
+					servers[k] = { k, v[1], v[2] }
+				end
 			end
-		end
-		Util.Table.merge(Data.reservedServers, servers)
-		if not silent then
-			for _, player in Players:GetPlayers() do
-				if canManageServers(player.UserId) then
-					Remote.ReservedServers:Fire(player, servers)
+			Util.Table.merge(Data.reservedServers, servers)
+			if not silent then
+				for _, player in Players:GetPlayers() do
+					if canManageServers(player.UserId) then
+						Remote.ReservedServers:Fire(player, servers)
+					end
 				end
 			end
 		end
-	end
-	Data.serversLoaded = true
+		Data.serversLoaded = true
+	end)
 	serversLoading = false
+	if not okLoad then
+		warn(`[Kohl's Admin] Failed to load reserved servers: {loadErr}`)
+	end
 end
 
 invalidateCache = function(key: string)
@@ -1294,7 +1382,9 @@ end
 local lazyHooksConnected = false
 
 function Data.initialize(scope)
+	initializingStore = true
 	Data.initialized = true
+	Data.canSave = nil
 	Data.logsLoaded = false
 	Data.serversLoaded = false
 	logsLoading = false
@@ -1310,45 +1400,74 @@ function Data.initialize(scope)
 		topicSubscriptionActive = false
 	end
 
-	local canSave, result = Data.Store.loadStore(DATA_KEY, scope)
-	if not canSave then
-		warn(`[Kohl's Admin] Data failed to load: {result}`)
-		Data.canSave = false
-		Data.saveError = tostring(result)
+	local okMain, main, metaMain
+	local okBans, bans, metaBans
+	local okInit, initResult = pcall(function()
+		local canSave, result = Data.Store.loadStore(DATA_KEY, scope)
+		if not canSave then
+			warn(`[Kohl's Admin] Data failed to load: {result}`)
+			Data.canSave = false
+			Data.saveError = tostring(result)
+			return false
+		end
+
+		Data.canSave = true
+
+		runParallel({
+			function()
+				okMain, main, metaMain = getCachedOrStore("Main")
+			end,
+			function()
+				okBans, bans, metaBans = getCachedOrStore("Bans")
+			end,
+		})
+
+		if okMain then
+			if main then
+				Hook.preSyncMain:Fire(main)
+				SYNC.members(Data.members, main[1])
+				SYNC.settings(Data.savedSettings, main[2])
+				Hook.postSyncMain:Fire(Data)
+			else -- first time load
+				local bansKAI, mainKAI = Migrate.KAI()
+				if bansKAI then
+					print("[Kohl's Admin] Migrating Data from Kohl's Admin Infinite...")
+					local data = Util.Table.deepCopy(mainKAI)
+					SYNC.bans(Data.bans, bansKAI)
+					Hook.preSyncMain:Fire(data)
+					SYNC.members(Data.members, data[1])
+					SYNC.settings(Data.savedSettings, data[2])
+					Hook.postSyncMain:Fire(Data)
+
+					Data.Sync.bans = bansKAI
+					Data.Sync.members = mainKAI[1]
+					Data.Sync.settings = mainKAI[2]
+				end
+			end
+		end
+
+		if okBans and bans then
+			SYNC.bans(Data.bans, bans)
+		end
+
+		return true
+	end)
+
+	releaseStoreReady()
+
+	if not okInit then
+		warn(`[Kohl's Admin] Data initialization failed: {initResult}`)
+		if Data.canSave == nil then
+			Data.canSave = false
+		end
+		Data.saveError = tostring(initResult)
 		Hook.initDataStore:Fire()
 		return
 	end
 
-	Data.canSave = true
-
-	local okMain, main, metaMain = getCachedOrStore("Main")
-	if okMain then
-		if main then
-			Hook.preSyncMain:Fire(main)
-			SYNC.members(Data.members, main[1])
-			SYNC.settings(Data.savedSettings, main[2])
-			Hook.postSyncMain:Fire(Data)
-		else -- first time load
-			local bansKAI, mainKAI = Migrate.KAI()
-			if bansKAI then
-				print("[Kohl's Admin] Migrating Data from Kohl's Admin Infinite...")
-				local data = Util.Table.deepCopy(mainKAI)
-				SYNC.bans(Data.bans, bansKAI)
-				Hook.preSyncMain:Fire(data)
-				SYNC.members(Data.members, data[1])
-				SYNC.settings(Data.savedSettings, data[2])
-				Hook.postSyncMain:Fire(Data)
-
-				Data.Sync.bans = bansKAI
-				Data.Sync.members = mainKAI[1]
-				Data.Sync.settings = mainKAI[2]
-			end
-		end
-	end
-
-	local okBans, bans, metaBans = getCachedOrStore("Bans")
-	if okBans and bans then
-		SYNC.bans(Data.bans, bans)
+	if not initResult then
+		Hook.initDataStore:Fire()
+		return
 	end
 
 	-- erase existing private server logs

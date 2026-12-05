@@ -1,7 +1,30 @@
 local _K = require(script.Parent.Parent)
 local UI = _K.UI
 
-_K.client.updateInterfaceAuth = _K.Util.Function.debounce(0.2, function()
+local function syncDashboardAuth()
+	if _K.client.dashboardReady == false or not _K.client.dashboard then
+		return
+	end
+	local userId = _K.LocalPlayer.UserId
+	if _K.client.toggleCommandBar then
+		_K.client.toggleCommandBar._instance.Visible = _K.client.commandBarEnabled == true
+	end
+	if not _K.client.dashboardEnabled then
+		if _K.client.closeDashboard then
+			_K.client.closeDashboard()
+		elseif _K.client.dashboard.Window then
+			_K.client.dashboard.Window._instance.Visible = false
+		end
+	end
+	_K.client.dashboard.Bans._instance:SetAttribute("Enabled", _K.Auth.hasCommand(userId, "bans"))
+	_K.client.dashboard.Logs._instance:SetAttribute("Enabled", _K.Auth.hasCommand(userId, "logs"))
+	_K.client.dashboard.Members._instance:SetAttribute("Enabled", _K.Auth.hasCommand(userId, "members"))
+	_K.client.dashboard.Settings._instance:SetAttribute("Enabled", _K.Auth.hasCommand(userId, "settings"))
+	_K.client.dashboard.Commands:updateList()
+end
+_K.client.syncDashboardAuth = syncDashboardAuth
+
+local function runUpdateInterfaceAuth()
 	local userId = _K.LocalPlayer.UserId
 	local userRank = _K.Auth.getRank(userId)
 	_K.client.rank(userRank)
@@ -30,31 +53,30 @@ _K.client.updateInterfaceAuth = _K.Util.Function.debounce(0.2, function()
 		and commandsButtonRank
 		and userRank >= commandsButtonRank
 
-	_K.client.toggleCommandBar._instance.Visible = _K.client.commandBarEnabled
-	if not _K.client.commandBarEnabled and _K.client.CommandBar and _K.client.CommandBar.Bar.Visible then
+	if
+		not _K.client.commandBarEnabled
+		and _K.client.commandBarReady
+		and _K.client.CommandBar
+		and _K.client.CommandBar.Bar.Visible
+	then
 		_K.client.CommandBar.hide()
 	end
 
-	if typeof(_K.client.dashboardButton) == "Instance" and _K.client.dashboardButton:IsA("GuiObject") then
-		_K.client.dashboardButton.Visible = _K.client.dashboardButtonEnabled
-	else
-		_K.client.dashboardButton:setEnabled(_K.client.dashboardButtonEnabled)
+	if _K.client.dashboardButton then
+		if typeof(_K.client.dashboardButton) == "Instance" and _K.client.dashboardButton:IsA("GuiObject") then
+			_K.client.dashboardButton.Visible = _K.client.dashboardButtonEnabled
+		else
+			_K.client.dashboardButton:setEnabled(_K.client.dashboardButtonEnabled)
+		end
 	end
 
-	if typeof(_K.client.commandsButton) == "Instance" and _K.client.commandsButton:IsA("GuiObject") then
-		_K.client.commandsButton.Visible = _K.client.commandsButtonEnabled
-	else
-		_K.client.commandsButton:setEnabled(_K.client.commandsButtonEnabled)
+	if _K.client.commandsButton then
+		if typeof(_K.client.commandsButton) == "Instance" and _K.client.commandsButton:IsA("GuiObject") then
+			_K.client.commandsButton.Visible = _K.client.commandsButtonEnabled
+		else
+			_K.client.commandsButton:setEnabled(_K.client.commandsButtonEnabled)
+		end
 	end
-
-	if not _K.client.dashboardEnabled then
-		_K.client.dashboard.Window._instance.Visible = false
-	end
-
-	_K.client.dashboard.Bans._instance:SetAttribute("Enabled", _K.Auth.hasCommand(userId, "bans"))
-	_K.client.dashboard.Logs._instance:SetAttribute("Enabled", _K.Auth.hasCommand(userId, "logs"))
-	_K.client.dashboard.Members._instance:SetAttribute("Enabled", _K.Auth.hasCommand(userId, "members"))
-	_K.client.dashboard.Settings._instance:SetAttribute("Enabled", _K.Auth.hasCommand(userId, "settings"))
 
 	for _, command in _K.Registry.commands do
 		command.LocalPlayerAuthorized = _K.Auth.hasCommand(userId, command)
@@ -67,15 +89,21 @@ _K.client.updateInterfaceAuth = _K.Util.Function.debounce(0.2, function()
 			end
 		end
 	end
-	_K.client.dashboard.Commands:updateList()
-	_K.client.CommandBar.updateCompletionData()
+
+	syncDashboardAuth()
+	if _K.client.commandBarReady and _K.client.CommandBar then
+		_K.client.CommandBar.updateCompletionData()
+	end
 
 	if _K.Registry.commands.tools and _K.Registry.commands.tools.LocalPlayerAuthorized then
 		_K.Remote.Tools:Fire()
 	end
 
 	_K.Hook.authChanged:Fire()
-end)
+end
+
+_K.client.updateInterfaceAuthImmediate = runUpdateInterfaceAuth
+_K.client.updateInterfaceAuth = _K.Util.Function.debounce(0.2, runUpdateInterfaceAuth)
 
 UI.effect(UI.on(_K.client.settings.commandBarRank, _K.client.updateInterfaceAuth, true)):get()
 UI.effect(UI.on(_K.client.settings.dashboardRank, _K.client.updateInterfaceAuth, true)):get()
@@ -137,13 +165,27 @@ local _ = _K.Remote.Bans:Connect(function(bans)
 	end
 end)
 
+local _ = _K.Remote.Servers:Connect(function(jobId: string?, data: any?)
+	local servers = _K.Data.servers
+	if not jobId then -- bulk update
+		if type(data) ~= "table" then
+			return
+		end
+		table.clear(servers)
+		_K.Util.Table.merge(servers, data)
+	else -- single update
+		servers[jobId] = data
+	end
+	_K.client.servers(servers, true)
+end)
+
 local _ = _K.Remote.DisplayBubble:Connect(function(character: Model, message: string)
 	_K.Service.TextChat:DisplayBubble(character, message)
 end)
 
 local _ = _K.Remote.Member:Connect(function(userId, member)
 	local viewas = _K.Registry.commands.viewas
-	if viewas.env.originalMember and userId == tostring(_K.LocalPlayer.UserId) then
+	if viewas and viewas.env and viewas.env.active and userId == tostring(_K.LocalPlayer.UserId) then
 		viewas.env.originalMember = member
 		member = _K.Data.members[userId]
 	end
@@ -155,15 +197,10 @@ end)
 
 local _ = _K.Remote.Members:Connect(function(members)
 	local viewas = _K.Registry.commands.viewas
-	if viewas.env.originalMember then
+	if viewas and viewas.env and viewas.env.active then
 		local key = tostring(_K.LocalPlayer.UserId)
-		for userId, member in members do
-			if userId == key then
-				viewas.env.originalMember = member
-				members[userId] = _K.Data.members[userId]
-				break
-			end
-		end
+		viewas.env.originalMember = members[key]
+		members[key] = _K.Data.members[key]
 	end
 
 	_K.Data.members = members
@@ -171,11 +208,10 @@ local _ = _K.Remote.Members:Connect(function(members)
 	_K.client.updateInterfaceAuth()
 end)
 
-local _ = _K.Remote.Log:Connect(function(log)
-	if not _K.ready then
-		return
-	end
+local pendingLogs: { { kind: string, payload: any } } = {}
+local pendingLogsFlushHooked = false
 
+local function applyLog(log, dedupe: boolean?)
 	local logs = _K.Data.logs
 	local startIndex = 1
 	for i = #logs, 1, -1 do
@@ -187,6 +223,15 @@ local _ = _K.Remote.Log:Connect(function(log)
 
 	for i = startIndex, #logs do
 		local existing = logs[i]
+		if
+			dedupe
+			and existing[3] == log[3]
+			and existing[2] == log[2]
+			and existing[4] == log[4]
+			and existing[1] == log[1]
+		then
+			return
+		end
 		local ellipsisPos = if existing[3] == log[3]
 				and existing[2] == log[2]
 				and existing[4] == log[4]
@@ -202,7 +247,9 @@ local _ = _K.Remote.Log:Connect(function(log)
 		then
 			existing[1] = log[1]
 			existing.filterText = nil
-			task.defer(_K.client.dashboard.Logs.updateList, _K.client.dashboard.Logs)
+			if _K.client.dashboardReady ~= false and _K.client.dashboard then
+				task.defer(_K.client.dashboard.Logs.updateList, _K.client.dashboard.Logs)
+			end
 			return
 		end
 	end
@@ -211,14 +258,12 @@ local _ = _K.Remote.Log:Connect(function(log)
 
 	_K.removeExcessLogs()
 
-	task.defer(_K.client.dashboard.Logs.updateList, _K.client.dashboard.Logs)
-end)
-
-local _ = _K.Remote.Logs:Connect(function(logsBuffer)
-	if not _K.ready then
-		return
+	if _K.client.dashboardReady ~= false and _K.client.dashboard then
+		task.defer(_K.client.dashboard.Logs.updateList, _K.client.dashboard.Logs)
 	end
+end
 
+local function applyLogsBuffer(logsBuffer)
 	_K.Util.Defer.reset()
 
 	local ok, result = pcall(_K.Z.des, _K.Data.Schema.logsRemote, logsBuffer)
@@ -230,15 +275,72 @@ local _ = _K.Remote.Logs:Connect(function(logsBuffer)
 	local logs = result
 	_K.Util.Defer.wait()
 
-	_K.Util.Table.mergeList(_K.Data.logs, logs)
+	local existing: { [string]: boolean } = {}
+	for _, log in _K.Data.logs do
+		existing[`{log[3]}_{log[4] or ""}_{log[2]}_{log[1]}`] = true
+	end
+
+	local added = false
+	for _, log in logs do
+		local sig = `{log[3]}_{log[4] or ""}_{log[2]}_{log[1]}`
+		if not existing[sig] then
+			existing[sig] = true
+			table.insert(_K.Data.logs, log)
+			added = true
+		end
+	end
 	_K.Util.Defer.wait()
 
-	table.sort(_K.Data.logs, _K.Logger.sortTime)
-	_K.Util.Defer.wait()
+	if added then
+		table.sort(_K.Data.logs, _K.Logger.sortTime)
+		_K.Util.Defer.wait()
 
-	_K.removeExcessLogs()
+		_K.removeExcessLogs()
 
-	_K.client.dashboard.Logs:updateList()
+		if _K.client.dashboardReady ~= false and _K.client.dashboard then
+			_K.client.dashboard.Logs:updateList()
+		end
+	end
+end
+
+local function flushPendingLogs()
+	pendingLogsFlushHooked = false
+	if #pendingLogs == 0 then
+		return
+	end
+	local queued = pendingLogs
+	pendingLogs = {}
+	for _, item in queued do
+		if item.kind == "log" then
+			applyLog(item.payload, true)
+		else
+			applyLogsBuffer(item.payload)
+		end
+	end
+end
+
+local function queuePendingLog(kind: string, payload: any)
+	table.insert(pendingLogs, { kind = kind, payload = payload })
+	if not pendingLogsFlushHooked then
+		pendingLogsFlushHooked = true
+		_K.Hook.init:Once(flushPendingLogs)
+	end
+end
+
+local _ = _K.Remote.Log:Connect(function(log)
+	if not _K.ready then
+		queuePendingLog("log", log)
+		return
+	end
+	applyLog(log)
+end)
+
+local _ = _K.Remote.Logs:Connect(function(logsBuffer)
+	if not _K.ready then
+		queuePendingLog("logs", logsBuffer)
+		return
+	end
+	applyLogsBuffer(logsBuffer)
 end)
 
 local _ = _K.Remote.Settings:Connect(function(settings)

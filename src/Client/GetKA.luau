@@ -1,15 +1,154 @@
 local _K = require(script.Parent.Parent)
 local UI = _K.UI
 
-task.defer(function()
-	local ADMIN_MODEL_ID = 172732271
+local ADMIN_MODEL_ID = 172732271
+local STUDIO_DEBUG = _K.DEBUG and _K.IsStudio
+
+if _K.client.AllowThirdPartySales == nil then
+	_K.client.AllowThirdPartySales = not STUDIO_DEBUG
+end
+if _K.client.lastAttemptedPurchase == nil then
+	_K.client.lastAttemptedPurchase = false
+end
+if not _K.client.ownsKAModel then
+	_K.client.ownsKAModel = UI.signal(false)
+end
+
+local purchaseLink, purchaseKADialog
+local function ensurePurchaseDialog()
+	if purchaseKADialog then
+		return
+	end
+	purchaseLink = UI.new "Link" {
+		LayoutOrder = 10,
+		Text = "create.roblox.com/store/asset/" .. ADMIN_MODEL_ID,
+	}
+
+	purchaseKADialog = UI.new "Dialog" {
+		Parent = UI.LayerTop,
+		Title = "Get Kohl's Admin",
+		Text = "Third-party model sales are disabled in this experience.\n<b>Favorite ⭐</b> Kohl's Admin or copy the Creator Store link below to get it for <b>free</b>!",
+		Visible = false,
+		Draggable = true,
+		ExitButton = true,
+		BackgroundTransparency = 0,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(340, 0),
+		Modal = true,
+		ZIndex = 1000,
+		Close = function()
+			_K.client.lastAttemptedPurchase = false
+			purchaseKADialog.Visible(false)
+		end,
+
+		purchaseLink,
+	}
+
+	_K.client.purchaseKADialog = purchaseKADialog
+end
+
+local favoriteConn: RBXScriptConnection?
+local function showFallbackDialog()
+	ensurePurchaseDialog()
+	purchaseKADialog.Visible(true)
+	purchaseLink:Select()
+	local _ = pcall(function()
+		_K.Service.AvatarEditor:PromptSetFavorite(ADMIN_MODEL_ID, 1, true)
+		if favoriteConn then
+			favoriteConn:Disconnect()
+		end
+		favoriteConn = _K.Service.AvatarEditor.PromptSetFavoriteCompleted:Once(function()
+			favoriteConn = nil
+			if purchaseKADialog.Visible:peek() then
+				purchaseLink:Select()
+			end
+		end)
+	end)
+end
+
+if not _K.client.promptGetKA then
+	function _K.client.promptGetKA()
+		_K.client.lastAttemptedPurchase = ADMIN_MODEL_ID
+		if _K.client.AllowThirdPartySales then
+			if purchaseKADialog then
+				purchaseKADialog.Visible(false)
+			end
+			_K.Service.Marketplace:PromptPurchase(_K.LocalPlayer, ADMIN_MODEL_ID)
+		else
+			showFallbackDialog()
+		end
+	end
+
+	local con
+	con = _K.Service.Log.MessageOut:Connect(function(message, messageType)
+		if messageType == Enum.MessageType.MessageWarning and string.find(message, "AllowThirdPartySales") then
+			con:Disconnect()
+			_K.client.AllowThirdPartySales = false
+			if _K.client.lastAttemptedPurchase == ADMIN_MODEL_ID then
+				showFallbackDialog()
+			end
+		end
+	end)
+
+	local _ = _K.Service.Marketplace.PromptPurchaseFinished:Connect(function(player, assetId, _purchased)
+		if
+			player == _K.LocalPlayer
+			and assetId == ADMIN_MODEL_ID
+			and _K.client.lastAttemptedPurchase == ADMIN_MODEL_ID
+		then
+			_K.client.lastAttemptedPurchase = false
+		end
+	end)
+end
+
+local ownsModel: boolean? = nil
+local ownershipChecked = false
+local checkingOwnership = false
+local ownershipWaiters: { thread } = {}
+
+local function ensureOwnershipChecked(): boolean
+	if ownershipChecked then
+		return ownsModel == true
+	end
+	if _K.client.ownsKAModel and _K.client.ownsKAModel:peek() then
+		ownsModel = true
+		ownershipChecked = true
+		return true
+	end
+	if checkingOwnership then
+		table.insert(ownershipWaiters, coroutine.running())
+		coroutine.yield()
+		return ownsModel == true
+	end
+	checkingOwnership = true
 	local ok, result = _K.Util.Retry(function()
 		return _K.Service.Marketplace:PlayerOwnsAssetAsync(_K.LocalPlayer, ADMIN_MODEL_ID)
 	end)
-	local ownsModel = ok and result
-	if ownsModel and _K.client and _K.client.ownsKAModel then
-		_K.client.ownsKAModel(true)
+	if ok then
+		ownsModel = result == true
+		ownershipChecked = true
+		if ownsModel and _K.client and _K.client.ownsKAModel then
+			_K.client.ownsKAModel(true)
+		end
 	end
+	checkingOwnership = false
+	if #ownershipWaiters > 0 then
+		local waiters = ownershipWaiters
+		ownershipWaiters = {}
+		for _, thread in waiters do
+			if coroutine.status(thread) == "suspended" then
+				task.spawn(thread)
+			end
+		end
+	end
+	return ownsModel == true
+end
+_K.client.ensureKAModelOwnership = ensureOwnershipChecked
+
+task.defer(function()
+	-- Defer the background ownership lookup off startup so it doesn't contend with join/init
+	task.delay(3, ensureOwnershipChecked)
 
 	local initialLevel = _K.LocalPlayer:GetAttribute("_KDonationLevel")
 	if type(initialLevel) == "number" and initialLevel > 3 then
@@ -19,29 +158,11 @@ task.defer(function()
 	local function openMarket()
 		if _K.client.openMarket then
 			_K.client.openMarket()
-			return
-		end
-		local market = _K.client.dashboard and _K.client.dashboard.Market
-		local tabs = _K.client.dashboard and _K.client.dashboard.Tabs
-		if market and tabs and tabs._containerCache and tabs._containerCache[market._instance] then
-			tabs._pages:JumpTo(tabs._containerCache[market._instance])
-		end
-		if _K.client.dashboard and _K.client.dashboard.Window and not _K.client.dashboard.Window._instance.Visible then
-			if
-				_K.client.dashboardEnabled
-				and _K.client.hotkeys
-				and _K.client.hotkeys.dashboard
-				and _K.client.hotkeys.dashboard.callback
-			then
-				_K.client.hotkeys.dashboard.callback()
-			else
-				_K.client.dashboard.Window._instance.Visible = true
-			end
 		end
 	end
 
 	local function showCornerPrompt()
-		local currentlyOwned = ownsModel or (_K.client.ownsKAModel and _K.client.ownsKAModel:peek())
+		local currentlyOwned = ensureOwnershipChecked() or (_K.client.ownsKAModel and _K.client.ownsKAModel:peek())
 		local dialog
 
 		local favoriteButton = UI.new "Frame" {
@@ -105,16 +226,7 @@ task.defer(function()
 				},
 
 				Activated = function()
-					if _K.client.promptGetKA then
-						_K.client.promptGetKA()
-					else
-						_K.client.lastAttemptedPurchase = ADMIN_MODEL_ID
-						if _K.client.AllowThirdPartySales then
-							_K.Service.Marketplace:PromptPurchase(_K.LocalPlayer, ADMIN_MODEL_ID)
-						elseif _K.client.purchaseKADialog then
-							_K.client.purchaseKADialog.Visible(true)
-						end
-					end
+					_K.client.promptGetKA()
 				end,
 			}
 

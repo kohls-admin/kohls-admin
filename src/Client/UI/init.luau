@@ -14,8 +14,64 @@ type Symbol = { type: "Symbol" }
 
 local playerGui = Players.LocalPlayer and Players.LocalPlayer:WaitForChild("PlayerGui")
 
+local classesFolder = script:WaitForChild("Classes")
+
+local function runDetached<T>(fn: () -> T): T
+	return Flux.withOwner(nil, function()
+		return Flux.untrack(fn)
+	end)
+end
+
+local function makeLazyIterator(collectKeys: () -> { string })
+	return function(self)
+		local keys = collectKeys()
+		local seen: { [string]: boolean } = {}
+		for _, key in keys do
+			seen[key] = true
+		end
+		for key in next, self do
+			if not seen[key] then
+				seen[key] = true
+				table.insert(keys, key)
+			end
+		end
+		local i = 0
+		return function()
+			i += 1
+			local key = keys[i]
+			if key ~= nil then
+				return key, self[key]
+			end
+			return nil
+		end
+	end
+end
+
 --- @class UI
-local UI = { Class = {} }
+local UI = {
+	Class = setmetatable({}, {
+		__index = function(self, className: string)
+			local child = classesFolder:FindFirstChild(className)
+			if child and child:IsA("ModuleScript") then
+				local class = runDetached(function()
+					return require(child)
+				end)
+				rawset(self, className, class)
+				return class
+			end
+			return nil
+		end,
+		__iter = makeLazyIterator(function()
+			local keys: { string } = {}
+			for _, child in classesFolder:GetChildren() do
+				if child:IsA("ModuleScript") then
+					table.insert(keys, child.Name)
+				end
+			end
+			return keys
+		end),
+	}),
+}
 UI.__index = UI
 setmetatable(UI, {
 	__index = Flux,
@@ -27,7 +83,6 @@ setmetatable(UI, {
 UI.Fonts = require(script.Fonts)
 UI.Theme = require(script.Theme)
 UI.Themes = UI.Theme.Themes
-UI.Sound = {}
 
 local SoundGroup = Flux.new "SoundGroup" {
 	Parent = SoundService,
@@ -37,35 +92,77 @@ local SoundGroup = Flux.new "SoundGroup" {
 	end,
 }
 
-for key, soundIdState in UI.Theme.Sound do
-	UI.Sound[key] = Flux.new "Sound" {
-		Name = key,
-		Parent = SoundGroup,
-		SoundId = soundIdState,
-		SoundGroup = SoundGroup,
-	}
-end
+UI.Sound = setmetatable({}, {
+	__index = function(self, key: string)
+		local soundIdState = UI.Theme.Sound[key]
+		if not soundIdState then
+			return nil
+		end
+		local sound = runDetached(function()
+			return Flux.new "Sound" {
+				Name = key,
+				Parent = SoundGroup,
+				SoundId = soundIdState,
+				SoundGroup = SoundGroup,
+			}
+		end)
+		rawset(self, key, sound)
+		return sound
+	end,
+	__iter = makeLazyIterator(function()
+		local keys: { string } = {}
+		for key in UI.Theme.Sound do
+			table.insert(keys, key)
+		end
+		return keys
+	end),
+})
 
-UI.Haptic = {
-	Click = Flux.new "HapticEffect" {
-		Parent = workspace,
-		Type = Enum.HapticEffectType.Custom,
-		function(self)
-			self:SetWaveformKeys({
-				FloatCurveKey.new(0, 0.1, Enum.KeyInterpolationMode.Constant),
-				FloatCurveKey.new(1, 0, Enum.KeyInterpolationMode.Constant),
-			})
-		end,
-	},
-	Hover = Flux.new "HapticEffect" {
-		Parent = workspace,
-		Type = Enum.HapticEffectType.UIHover,
-	},
-	Notification = Flux.new "HapticEffect" {
-		Parent = workspace,
-		Type = Enum.HapticEffectType.UINotification,
-	},
+local hapticFactories = {
+	Click = function()
+		return Flux.new "HapticEffect" {
+			Parent = workspace,
+			Type = Enum.HapticEffectType.Custom,
+			function(self)
+				self:SetWaveformKeys({
+					FloatCurveKey.new(0, 0.1, Enum.KeyInterpolationMode.Constant),
+					FloatCurveKey.new(1, 0, Enum.KeyInterpolationMode.Constant),
+				})
+			end,
+		}
+	end,
+	Hover = function()
+		return Flux.new "HapticEffect" {
+			Parent = workspace,
+			Type = Enum.HapticEffectType.UIHover,
+		}
+	end,
+	Notification = function()
+		return Flux.new "HapticEffect" {
+			Parent = workspace,
+			Type = Enum.HapticEffectType.UINotification,
+		}
+	end,
 }
+
+UI.Haptic = setmetatable({}, {
+	__index = function(self, key: string)
+		local factory = hapticFactories[key]
+		if not factory then
+			return nil
+		end
+		local effect = runDetached(factory)
+		rawset(self, key, effect)
+		return effect
+	end,
+	__iter = makeLazyIterator(function()
+		local keys: { string } = {}
+		for key in hapticFactories do
+			table.insert(keys, key)
+		end
+		return keys
+	end),
+})
 
 function UI.getFontName(font: Font | Enum.Font)
 	if typeof(font) == "Font" then
@@ -360,7 +457,9 @@ function UI.textWidth(getRequests: () -> { TextRequest }): (Flux.Node<number>, F
 				end
 			end
 			width:set(math.ceil(maxWidth))
-			maybeFlush()
+			if not Flux.isReactive() then
+				Flux.flush()
+			end
 		end)
 	end)
 	measure:onDestroy(function()
@@ -528,24 +627,19 @@ function UI.edit(new: Instance | Dict<any>)
 	end
 end
 
-local defaultProperties = {
-	ImageButton = {
-		HoverHapticEffect = UI.Haptic.Hover,
-		PressHapticEffect = UI.Haptic.Click,
-	},
-	TextButton = {
-		HoverHapticEffect = UI.Haptic.Hover,
-		PressHapticEffect = UI.Haptic.Click,
-	},
-}
-for className, defaults in defaultProperties do
-	if Flux.Defaults[className] then
-		for k, v in defaults do
-			Flux.Defaults[className][k] = v
-		end
-	else
+local buttonHapticsPending = { ImageButton = true, TextButton = true }
+local function ensureButtonHaptics(className: string)
+	if not buttonHapticsPending[className] then
+		return
+	end
+	buttonHapticsPending[className] = nil
+	local defaults = Flux.Defaults[className]
+	if not defaults then
+		defaults = {}
 		Flux.Defaults[className] = defaults
 	end
+	defaults.HoverHapticEffect = UI.Haptic.Hover
+	defaults.PressHapticEffect = UI.Haptic.Click
 end
 
 local constructors: { [string]: () -> Instance } = {}
@@ -563,6 +657,7 @@ setmetatable(constructors, {
 				return UI.edit(obj)(properties)
 			end
 		else
+			ensureButtonHaptics(className)
 			local construct = Flux.new(className)
 			new = function(properties: Dict<any>): Instance | Dict<any>
 				for index, child in properties do
@@ -705,14 +800,9 @@ function UI.register(className: string, class: Dict<any>)
 	UI.Class[className] = class
 end
 
---- Run to register the default classes for the UI module
+--- Run to register the default classes for the UI module (classes load lazily on demand via UI.Class.__index)
 function UI.registerClasses(): typeof(UI)
 	UI.registerClasses = (nil :: unknown) :: typeof(UI.registerClasses)
-	for _, child in script.Classes:GetChildren() do
-		if child:IsA("ModuleScript") then
-			UI.register(child.Name, require(child))
-		end
-	end
 	return UI
 end
 

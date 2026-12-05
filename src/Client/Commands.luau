@@ -1,3 +1,4 @@
+local ChatCommands = require(script.Parent:WaitForChild("ChatCommands"))
 local UI = require(script.Parent:WaitForChild("UI"))
 
 local Commands = {}
@@ -5,54 +6,28 @@ Commands.__index = Commands
 
 local filterRichFormat = `<font transparency="0.5">%s</font><b>%s</b><font transparency="0.5">%s</font>`
 
-local function hasRequiredArgs(command): boolean
-	if type(command.args) ~= "table" then
+local function canDirectRun(_K, command): boolean
+	if type(command.args) ~= "table" or #command.args == 0 then
+		return true
+	end
+	local userId = _K.LocalPlayer.UserId
+	local canTargetOthers = _K.Auth.hasPermission(userId, "targetOthers") == true
+	for index, arg in command.args do
+		if arg.optional or not _K.Auth.hasArgument(userId, arg) then
+			continue
+		end
+		if
+			index == 1
+			and not canTargetOthers
+			and not arg.ignoreSelf
+			and type(arg.type) == "string"
+			and string.find(string.lower(arg.type), "player", 1, true)
+		then
+			continue
+		end
 		return false
 	end
-	for _, arg in command.args do
-		if not arg.optional then
-			return true
-		end
-	end
-	return false
-end
-
-local function promptCommandUnlock(_K, command)
-	local roles = _K.Data.roles
-	local sortedRoles = {}
-	for role, roleData in roles do
-		if _K.Auth.roleCanUseCommand(role, command) then
-			table.insert(sortedRoles, { key = role, data = roleData })
-		end
-	end
-	table.sort(sortedRoles, function(a, b)
-		local aRank = a.data._rank or math.huge
-		local bRank = b.data._rank or math.huge
-		if aRank == bRank then
-			return a.key < b.key
-		end
-		return aRank < bRank
-	end)
-	for _, entry in sortedRoles do
-		local role = entry.key
-		local roleData = entry.data
-		if role == "vip" and _K.Data.settings.vip and _K.PromptPurchaseVIP then
-			_K.PromptPurchaseVIP()
-			return
-		elseif roleData.gamepasses and roleData.gamepasses[1] then
-			_K.Service.Marketplace:PromptGamePassPurchase(_K.LocalPlayer, tonumber(roleData.gamepasses[1]) :: number)
-			return
-		elseif roleData.assets and roleData.assets[1] then
-			local assetId = tonumber(roleData.assets[1])
-			if assetId then
-				_K.Service.Marketplace:PromptPurchase(_K.LocalPlayer, assetId)
-				return
-			end
-		elseif roleData.subscriptions and roleData.subscriptions[1] then
-			_K.Service.Marketplace:PromptSubscriptionPurchase(_K.LocalPlayer, tostring(roleData.subscriptions[1]))
-			return
-		end
-	end
+	return true
 end
 
 local function activateCommand(_K, command)
@@ -60,17 +35,17 @@ local function activateCommand(_K, command)
 		return
 	end
 	if not _K.Auth.hasCommand(_K.LocalPlayer.UserId, command) then
-		promptCommandUnlock(_K, command)
+		_K.Process.promptCommandUnlock(_K, command)
 		return
 	end
 	local prefix = _K.getCommandPrefix()
-	if hasRequiredArgs(command) then
-		if _K.client.CommandBar and _K.client.CommandBar.show then
+	if not canDirectRun(_K, command) then
+		if _K.client.commandBarEnabled and _K.client.CommandBar and _K.client.CommandBar.show then
 			_K.client.CommandBar.show(`{prefix}{command.name} `)
 		end
 		return
 	end
-	task.spawn(_K.Process.runCommands, _K, _K.LocalPlayer.UserId, `{prefix}{command.name}`)
+	task.spawn(_K.Process.runCommands, _K, _K.LocalPlayer.UserId, `{prefix}{command.name}`, nil, nil, nil, true)
 end
 
 local function createItem(_K, self, lineData)
@@ -300,188 +275,6 @@ local function filterCommands(_K, self, list)
 	return new
 end
 
-local function getTargetChannel(textChat: Instance, chatInputBar: ChatInputBarConfiguration?): TextChannel?
-	local inputBar = chatInputBar or textChat:FindFirstChildOfClass("ChatInputBarConfiguration")
-	if inputBar and inputBar.TargetTextChannel then
-		return inputBar.TargetTextChannel
-	end
-	local channels = textChat:FindFirstChild("TextChannels")
-	local general = (channels and channels:FindFirstChild("RBXGeneral")) or textChat:FindFirstChild("RBXGeneral", true)
-	return if general and general:IsA("TextChannel") then general else nil
-end
-
-local function shouldEnable(_K, child: TextChatCommand): boolean
-	if _K.Data.settings.chatCommands == false then
-		return false
-	end
-	local attrPrefix = child:GetAttribute("PlayerPrefix")
-	if type(attrPrefix) == "string" then
-		local prefixes = _K.Data.settings.prefix
-		return attrPrefix == _K.getCommandPrefix()
-			or (type(prefixes) == "table" and table.find(prefixes, attrPrefix) ~= nil)
-	end
-	return true
-end
-
-local function canUseOrPurchase(_K, child: TextChatCommand): boolean
-	local cmd = _K.Registry.commands[child.Name]
-	if not cmd then
-		return false
-	end
-	return if _K.Auth.hasCommand(_K.LocalPlayer.UserId, cmd) or (_K.VIP and _K.VIP.canPurchaseCommand(cmd))
-		then true
-		else false
-end
-
-local function connectChatCommand(
-	_K,
-	textChat: Instance,
-	chatInputBar: ChatInputBarConfiguration?,
-	child: TextChatCommand
-): RBXScriptConnection
-	return child.Triggered:Connect(function(source: TextSource, text: string)
-		if source.UserId ~= _K.LocalPlayer.UserId then
-			return
-		end
-		local trimmed = _K.Util.String.trimStart(text)
-		if trimmed == "" or string.sub(trimmed, 1, 1) == "/" then
-			return
-		end
-		local channel = getTargetChannel(textChat, chatInputBar)
-		if not channel then
-			return
-		end
-		child.Enabled = false
-		task.spawn(pcall, channel.SendAsync, channel, text, "_K_CMD")
-		child.Enabled = shouldEnable(_K, child)
-	end)
-end
-
--- Server writes attributes/aliases before parenting (and reparents on alias changes), so the client never reparents
--- and never triggers TextChatService re-indexing during Play startup.
-local function setupChatCommands(_K, onChanged: () -> ())
-	local textChat = _K.Service.TextChat
-	local chatInputBar = textChat:FindFirstChildOfClass("ChatInputBarConfiguration")
-	local chatCommandsFolder: Instance?
-	local folderConns: { RBXScriptConnection } = {}
-	local watchedChatCommands: { [Instance]: RBXScriptConnection } = {}
-	local slashCommands = _K.client and _K.client.slashCommands
-	local syncScheduled = false
-
-	local function syncCommandState(child: TextChatCommand)
-		local enabled = shouldEnable(_K, child)
-		if child.Enabled ~= enabled then
-			child.Enabled = enabled
-		end
-		local autoVisible = enabled and string.sub(child.PrimaryAlias, 1, 1) == "/" and canUseOrPurchase(_K, child)
-		if child.AutocompleteVisible ~= autoVisible then
-			child.AutocompleteVisible = autoVisible
-		end
-		if slashCommands and enabled then
-			if string.sub(child.PrimaryAlias, 1, 1) == "/" then
-				slashCommands[string.lower(child.PrimaryAlias)] = true
-			end
-			if string.sub(child.SecondaryAlias, 1, 1) == "/" then
-				slashCommands[string.lower(child.SecondaryAlias)] = true
-			end
-		end
-	end
-
-	local function watchChatCommand(child: Instance)
-		if child:IsA("TextChatCommand") and not watchedChatCommands[child] then
-			syncCommandState(child)
-			watchedChatCommands[child] = connectChatCommand(_K, textChat, chatInputBar, child)
-		end
-	end
-
-	local function syncChatCommands()
-		syncScheduled = false
-		if slashCommands then
-			table.clear(slashCommands)
-		end
-		local folder = chatCommandsFolder or textChat:FindFirstChild("TextChatCommands_KA")
-		if not folder then
-			return
-		end
-		for _, child in folder:GetChildren() do
-			if child:IsA("TextChatCommand") then
-				if not watchedChatCommands[child] then
-					watchedChatCommands[child] = connectChatCommand(_K, textChat, chatInputBar, child)
-				end
-				syncCommandState(child)
-			end
-		end
-	end
-
-	-- batches syncs, the server adds and removes commands one at a time
-	local function scheduleSync()
-		if not syncScheduled then
-			syncScheduled = true
-			task.defer(function()
-				if syncScheduled then
-					syncChatCommands()
-				end
-			end)
-		end
-	end
-
-	local function unwatchChatCommand(child: Instance)
-		local conn = watchedChatCommands[child]
-		if conn then
-			watchedChatCommands[child] = nil
-			conn:Disconnect()
-		end
-	end
-
-	local function updateChatCommandsAutocomplete(_list)
-		syncChatCommands()
-	end
-
-	local function watchChatCommandsFolder(folder: Instance)
-		if chatCommandsFolder == folder then
-			return
-		end
-		for _, conn in folderConns do
-			conn:Disconnect()
-		end
-		table.clear(folderConns)
-		for child in watchedChatCommands do
-			unwatchChatCommand(child)
-		end
-		chatCommandsFolder = folder
-		syncChatCommands()
-		table.insert(
-			folderConns,
-			folder.ChildAdded:Connect(function(child)
-				watchChatCommand(child)
-				scheduleSync()
-				onChanged()
-			end)
-		)
-		table.insert(
-			folderConns,
-			folder.ChildRemoved:Connect(function(child)
-				unwatchChatCommand(child)
-				scheduleSync()
-				onChanged()
-			end)
-		)
-		onChanged()
-	end
-
-	local existingFolder = textChat:FindFirstChild("TextChatCommands_KA")
-	if existingFolder then
-		watchChatCommandsFolder(existingFolder)
-	end
-	local _ = textChat.ChildAdded:Connect(function(child)
-		if child.Name == "TextChatCommands_KA" then
-			watchChatCommandsFolder(child)
-		end
-	end)
-
-	return updateChatCommandsAutocomplete, syncChatCommands
-end
-
 local function updatePurchaseData(_K, purchaseData, list)
 	table.clear(purchaseData)
 	for index, command in list do
@@ -588,23 +381,26 @@ function Commands.new(_K)
 	local purchaseButton = createPurchaseButton(_K, purchase)
 
 	local commandsList = UI.signal(_K.Registry.commandsList)
-	local updateChatCommandsAutocomplete, syncChatCommands
+	local chatCommands = _K.client and _K.client.chatCommands
+	if not chatCommands then
+		chatCommands = ChatCommands.start(_K)
+		if _K.client then
+			_K.client.chatCommands = chatCommands
+		end
+	end
 	local updatePurchaseButton
 
 	local function updateCommandsList()
 		local list = buildCommandsList(_K)
 		commandsList(list, true)
 		updatePurchaseData(_K, purchaseData, list)
-		if updateChatCommandsAutocomplete then
-			updateChatCommandsAutocomplete(list)
-		end
 		if updatePurchaseButton then
 			updatePurchaseButton()
 		end
 	end
 
 	local debounceUpdateCommandsList = _K.Util.Function.debounce(0.2, updateCommandsList)
-	updateChatCommandsAutocomplete, syncChatCommands = setupChatCommands(_K, debounceUpdateCommandsList)
+	chatCommands.setOnChanged(debounceUpdateCommandsList)
 
 	local function onChatPrefixOrSettingChanged()
 		for _, command in _K.Registry.commandsList do
@@ -612,7 +408,6 @@ function Commands.new(_K)
 			command.richText = nil
 			command.renderText = nil
 		end
-		syncChatCommands()
 		debounceUpdateCommandsList()
 	end
 
@@ -647,126 +442,6 @@ function Commands.new(_K)
 
 	debounceUpdateCommandsList()
 
-	local marketNews = _K.client.dashboard and _K.client.dashboard.Market and _K.client.dashboard.Market.news
-	local actionBarHeight = function()
-		return UDim2.new(1, 0, 0, UI.Theme.FontSize() + UI.Theme.PaddingDouble().Offset)
-	end
-	local actionButtonSize = function()
-		return UDim2.new(0, 0, 0, UI.Theme.FontSize() + UI.Theme.PaddingDouble().Offset)
-	end
-
-	local commandBarButton = UI.new "Button" {
-		Name = "CommandBarButton",
-		LayoutOrder = 1,
-		AutomaticSize = Enum.AutomaticSize.X,
-		Icon = UI.Theme.Image.Terminal,
-		IconProperties = { ImageColor3 = UI.Theme.PrimaryText },
-		Label = "<b>Command Bar</b>",
-		Size = actionButtonSize,
-		UI.flex("fill"),
-		Activated = function()
-			if _K.client.CommandBar and _K.client.CommandBar.show then
-				_K.client.CommandBar.show()
-			end
-		end,
-	}
-
-	local marketButton = UI.new "Button" {
-		Name = "MarketButton",
-		LayoutOrder = 2,
-		AutomaticSize = Enum.AutomaticSize.X,
-		Label = "<b>Market ✨</b>",
-		Size = actionButtonSize,
-		UI.flex("fill"),
-		Activated = function()
-			if _K.client.openMarket then
-				_K.client.openMarket()
-			end
-		end,
-	}
-	if marketNews then
-		UI.new "Frame" {
-			Name = "News",
-			Parent = marketButton._instance,
-			AnchorPoint = Vector2.new(1, 0),
-			BackgroundColor3 = Color3.fromRGB(0, 200, 0),
-			Position = UDim2.new(1, -3, 0, 3),
-			Size = UDim2.fromOffset(8, 8),
-			Visible = marketNews,
-			ZIndex = 2,
-			UI.corner(UDim.new(1, 0)),
-		}
-	end
-
-	local vipActionPurchase = { role = "vip" }
-	local vipActionButton = UI.new "Button" {
-		Name = "VIPActionButton",
-		LayoutOrder = 3,
-		AutomaticSize = Enum.AutomaticSize.X,
-		BackgroundColor3 = Color3.fromRGB(51, 95, 255),
-		BackgroundTransparency = 0.25,
-		HoverTransparency = 0,
-		Icon = "rbxasset://textures/ui/common/robux.png",
-		IconProperties = { ImageColor3 = UI.Theme.PrimaryText },
-		IconRightAlign = true,
-		Label = "<b>Unlock VIP</b>",
-		Size = actionButtonSize,
-		UI.flex("fill"),
-		UI.new "TextLabel" {
-			Name = "Price",
-			LayoutOrder = 8,
-			AutoLocalize = false,
-			AutomaticSize = Enum.AutomaticSize.XY,
-			BackgroundTransparency = 1,
-			FontFace = UI.Theme.FontMono,
-			TextSize = UI.Theme.FontSize,
-			TextColor3 = UI.Theme.PrimaryText,
-			TextStrokeColor3 = UI.Theme.Primary,
-			TextStrokeTransparency = UI.Theme.TextStrokeTransparency,
-			Text = "<b>799</b>",
-			RichText = true,
-		},
-		Activated = function()
-			if _K.PromptPurchaseVIP then
-				_K.PromptPurchaseVIP()
-			end
-		end,
-	}
-
-	local actionBar = UI.new "Frame" {
-		Name = "ActionBar",
-		LayoutOrder = 1,
-		BackgroundTransparency = 1,
-		Size = actionBarHeight,
-
-		UI.list {
-			direction = "x",
-			gap = UI.Theme.Padding,
-			verticalAlign = "center",
-		},
-
-		commandBarButton,
-		marketButton,
-		vipActionButton,
-	}
-
-	local function updateActionBar()
-		commandBarButton._instance.Visible = _K.client.commandBarEnabled == true
-		marketButton._instance.Visible = _K.client.dashboardEnabled == true
-		local showVIP = _K.Data.settings.vip == true and (_K.LocalPlayer:GetAttribute("_KDonationLevel") or 0) < 3
-		vipActionButton._instance.Visible = showVIP
-		if showVIP then
-			local onSale = _K.VIP.isOnSale()
-			vipActionButton.Label(
-				if onSale then "<b>VIP <font color='#0f0'>40% OFF</font></b>" else "<b>Unlock VIP</b>"
-			)
-			task.spawn(_K.VIP.updatePurchasePrice, vipActionPurchase, vipActionButton)
-		end
-		actionBar.Visible = commandBarButton._instance.Visible
-			or marketButton._instance.Visible
-			or vipActionButton._instance.Visible
-	end
-
 	local scroller = UI.new "ScrollerFast" {
 		Name = "Commands",
 		List = commandsList,
@@ -780,15 +455,8 @@ function Commands.new(_K)
 			return createItem(_K, scrollerSelf, lineData)
 		end,
 		RenderItem = renderItem,
-		actionBar,
 		purchaseButton,
 	}
-
-	local _ = _K.Hook.authChanged:Connect(updateActionBar)
-	local _ = _K.LocalPlayer:GetAttributeChangedSignal("_KDonationLevel"):Connect(updateActionBar)
-	local _ = _K.VIP.saleStateChanged:Connect(updateActionBar)
-	UI.effect(UI.on(_K.client.settings.vip, updateActionBar, true)):get()
-	updateActionBar()
 
 	updatePurchaseButton = function()
 		local itemHeight = UI.Theme.FontSize:peek() * 2 + UI.Theme.Padding:peek().Offset
@@ -817,14 +485,29 @@ function Commands.new(_K)
 				purchaseButton._instance.Visible = false
 				return
 			end
-			purchaseButton.Label(`<b>Unlock <font color="{role.color}">{role.name or role._key}</font> Commands</b>`)
+			local saleSuffix = if role._key == "vip"
+					and _K.Data.settings.vip
+					and _K.VIP.isOnSale()
+				then ` <font color="#0f0">(40% OFF)</font>`
+				else ""
+			purchaseButton.Label(
+				`<b>Unlock <font color="{role.color}">{role.name or role._key}</font> Commands{saleSuffix}</b>`
+			)
 			purchaseButton._instance.Visible = true
-			task.spawn(_K.VIP.updatePurchasePrice, purchase, purchaseButton)
+			if scroller._instance.Visible then
+				task.spawn(_K.VIP.updatePurchasePrice, purchase, purchaseButton)
+			end
 			return
 		end
 
 		purchaseButton._instance.Visible = false
 	end
+
+	local _ = scroller._instance:GetPropertyChangedSignal("Visible"):Connect(function()
+		if scroller._instance.Visible then
+			updatePurchaseButton()
+		end
+	end)
 
 	local _ = _K.Hook.authChanged:Connect(updatePurchaseButton)
 	if _K.VIP and _K.VIP.saleStateChanged then

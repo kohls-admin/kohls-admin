@@ -12,33 +12,46 @@ local Market = require(script.Parent:WaitForChild("Market"))
 
 local clockStart = os.clock()
 
-_K.client.dashboard = {}
-_K.client.dashboard.About = About.new(_K)
-_K.client.dashboard.Bans = Bans.new(_K)
-_K.client.dashboard.Market = Market.new(_K)
-_K.client.dashboard.Commands = Commands.new(_K)
-_K.client.dashboard.Members = Members.new(_K)
-_K.client.dashboard.Servers = Servers.new(_K)
-_K.client.dashboard.Logs = Logs.new(_K)
-_K.client.dashboard.Settings = Settings.new(_K)
+local dashboardTable = _K.client.dashboard or {}
+_K.client.dashboard = dashboardTable
+
+local AboutPage = About.new(_K)
+local BansPage = Bans.new(_K)
+local MarketPage = Market.new(_K)
+local CommandsPage = Commands.new(_K)
+local MembersPage = Members.new(_K)
+local ServersPage = Servers.new(_K)
+local LogsPage = Logs.new(_K)
+local SettingsPage = Settings.new(_K)
+
+rawset(dashboardTable, "About", AboutPage)
+rawset(dashboardTable, "Bans", BansPage)
+rawset(dashboardTable, "Market", MarketPage)
+rawset(dashboardTable, "Commands", CommandsPage)
+rawset(dashboardTable, "Members", MembersPage)
+rawset(dashboardTable, "Servers", ServersPage)
+rawset(dashboardTable, "Logs", LogsPage)
+rawset(dashboardTable, "Settings", SettingsPage)
+
+local defaultPage = if _K.Auth.hasRestrictedRole(_K.LocalPlayer.UserId) then AboutPage else MarketPage
 
 local tabs = UI.new "Tabs" {
-	CurrentPage = _K.client.dashboard.About,
+	CurrentPage = defaultPage,
 	Tabs = {
-		{ _K.client.dashboard.Commands },
-		{ _K.client.dashboard.Bans },
-		{ _K.client.dashboard.Members },
-		{ _K.client.dashboard.Servers },
-		{ _K.client.dashboard.Logs },
-		{ _K.client.dashboard.Settings },
-		{ _K.client.dashboard.About },
-		{ _K.client.dashboard.Market },
+		{ CommandsPage },
+		{ BansPage },
+		{ MembersPage },
+		{ ServersPage },
+		{ LogsPage },
+		{ SettingsPage },
+		{ AboutPage },
+		{ MarketPage },
 	},
 	Vertical = true,
 
 	_AbsoluteSize = function()
 		-- can fire while the dashboard is still being built, before Window and Tabs are assigned below
-		local window, dashboardTabs = _K.client.dashboard.Window, _K.client.dashboard.Tabs
+		local window, dashboardTabs = rawget(dashboardTable, "Window"), rawget(dashboardTable, "Tabs")
 		if not window or not dashboardTabs then
 			return
 		end
@@ -46,7 +59,7 @@ local tabs = UI.new "Tabs" {
 		dashboardTabs.Vertical(size.X > size.Y)
 	end,
 }
-_K.client.dashboard.Tabs = tabs
+rawset(dashboardTable, "Tabs", tabs)
 
 local notPaddedWhenVertical = UI.pick(tabs.Vertical, UDim.new(), UI.Theme.Padding)
 
@@ -87,7 +100,7 @@ local dashboard = UI.new "Window" {
 	Visible = false,
 	tabs,
 }
-_K.client.dashboard.Window = dashboard
+rawset(dashboardTable, "Window", dashboard)
 dashboard._exitButton.ActiveSound(false)
 dashboard._content.UIPadding:Destroy()
 
@@ -95,6 +108,14 @@ local dashboardVisibleSignal = dashboard._instance:GetPropertyChangedSignal("Vis
 dashboardVisibleSignal:Connect(function()
 	if dashboard._instance.Visible then
 		UI.notifyDisplayWatchers()
+		if _K.client.showVIPPopupOnFirstOpen then
+			_K.client.showVIPPopupOnFirstOpen()
+		end
+	end
+end)
+CommandsPage._instance:GetPropertyChangedSignal("Visible"):Connect(function()
+	if CommandsPage._instance.Visible and _K.client.showVIPPopupOnFirstOpen then
+		_K.client.showVIPPopupOnFirstOpen()
 	end
 end)
 
@@ -159,8 +180,8 @@ do
 
 	instance:GetPropertyChangedSignal("Parent"):Connect(update)
 	tabs._pages:GetPropertyChangedSignal("CurrentPage"):Connect(function()
-		local page = tabs._pageCache[tabs._pages.CurrentPage]
-		if page == instance then
+		local current = tabs._pageCache[tabs._pages.CurrentPage]
+		if current == instance or moveToTitleBar:peek() then
 			update()
 		end
 	end)
@@ -310,6 +331,59 @@ local function lerpGreenRed(alpha: number)
 	return _K.Util.Color.hclToRGB(Vector3.new(from + delta * alpha, 0.4, 1))
 end
 
+local statusConnections: { RBXScriptConnection } = {}
+local dashboardDestroyed = false
+dashboard._instance.Destroying:Once(function()
+	dashboardDestroyed = true
+	for _, conn in statusConnections do
+		conn:Disconnect()
+	end
+	table.clear(statusConnections)
+end)
+
+local function bindVisibleHeartbeat(sampleFn: () -> (), updateDisplay: () -> ())
+	local hbConn: RBXScriptConnection? = nil
+	local function disconnectHb()
+		if hbConn then
+			hbConn:Disconnect()
+			hbConn = nil
+		end
+	end
+
+	local function syncVisible()
+		if dashboardDestroyed then
+			disconnectHb()
+			return
+		end
+		if dashboard._instance.Visible then
+			if not hbConn then
+				hbConn = _K.Service.Run.Heartbeat:Connect(sampleFn)
+			end
+			updateDisplay()
+		else
+			disconnectHb()
+		end
+	end
+
+	table.insert(statusConnections, dashboardVisibleSignal:Connect(syncVisible))
+	table.insert(statusConnections, dashboard._instance.Destroying:Once(disconnectHb))
+	syncVisible()
+
+	task.spawn(function()
+		while not dashboardDestroyed do
+			if not dashboard._instance.Visible then
+				dashboardVisibleSignal:Wait()
+				continue
+			end
+			task.wait(1)
+			if not dashboardDestroyed and dashboard._instance.Visible then
+				updateDisplay()
+			end
+		end
+		disconnectHb()
+	end)
+end
+
 UI.new "Frame" {
 	Name = "StatusBar",
 	Parent = dashboard._instance.Frame,
@@ -337,138 +411,84 @@ UI.new "Frame" {
 			ImageRectSize = Vector2.new(86, 86),
 		}, {
 			function(instance)
-				task.spawn(function()
-					local ping, max, avg, nFrames, sum = 0, 0, 0, 0, 0
-					local nextAvgUpdate = os.clock()
-					local hbConn: RBXScriptConnection? = nil
+				local ping, max, avg, nFrames, sum = 0, 0, 0, 0, 0
+				local nextAvgUpdate = os.clock()
 
-					local function samplePing()
-						ping = math.round(_K.Service.Players.LocalPlayer:GetNetworkPing() * 1000)
-						max = math.min(math.max(max, ping), 30000)
-						nFrames += 1
-						sum += ping
+				local function samplePing()
+					ping = math.round(_K.Service.Players.LocalPlayer:GetNetworkPing() * 1000)
+					max = math.min(math.max(max, ping), 30000)
+					nFrames += 1
+					sum += ping
+				end
+
+				local function updateDisplay()
+					if nFrames == 0 then
+						samplePing()
+					end
+					if os.clock() > nextAvgUpdate then
+						nextAvgUpdate = os.clock() + 2
+						avg = if nFrames > 0 then sum // nFrames else ping
+						sum, nFrames = 0, 0
+					elseif avg == 0 then
+						avg = ping
 					end
 
-					local function updateDisplay()
-						if nFrames == 0 then
-							samplePing()
-						end
-						if os.clock() > nextAvgUpdate then
-							nextAvgUpdate = os.clock() + 2
-							avg = if nFrames > 0 then sum // nFrames else ping
-							sum, nFrames = 0, 0
-						elseif avg == 0 then
-							avg = ping
-						end
+					local alpha = math.clamp(ping / 350, 0, 1)
+					local color = lerpGreenRed(alpha)
+					instance.Parent.ImageLabel.ImageRectOffset =
+						Vector2.new(math.round((1 - alpha) * 4) * 90 + math.ceil(alpha), 0)
+					instance.Parent.ImageLabel.ImageColor3 = color
+					instance.TextColor3 = color
+					instance.Text = `{avg}ms`
 
-						local alpha = math.clamp(ping / 350, 0, 1)
-						local color = lerpGreenRed(alpha)
-						instance.Parent.ImageLabel.ImageRectOffset =
-							Vector2.new(math.round((1 - alpha) * 4) * 90 + math.ceil(alpha), 0)
-						instance.Parent.ImageLabel.ImageColor3 = color
-						instance.TextColor3 = color
-						instance.Text = `{avg}ms`
-
-						local tooltip = UI.Class.Tooltip.Cache[instance.Parent]
-						if tooltip then
-							tooltip.Text(`Ping\n\n<b>Avg:</b>     {avg}ms\n<b>Max:</b>     {max}ms`)
-						end
+					local tooltip = UI.Class.Tooltip.Cache[instance.Parent]
+					if tooltip then
+						tooltip.Text(`Ping\n\n<b>Avg:</b>     {avg}ms\n<b>Max:</b>     {max}ms`)
 					end
+				end
 
-					local function syncVisible()
-						if dashboard._instance.Visible then
-							if not hbConn then
-								hbConn = _K.Service.Run.Heartbeat:Connect(samplePing)
-							end
-							updateDisplay()
-						elseif hbConn then
-							hbConn:Disconnect()
-							hbConn = nil
-						end
-					end
-
-					dashboardVisibleSignal:Connect(syncVisible)
-					syncVisible()
-
-					while true do
-						if not dashboard._instance.Visible then
-							dashboardVisibleSignal:Wait()
-							continue
-						end
-						task.wait(1)
-						if dashboard._instance.Visible then
-							updateDisplay()
-						end
-					end
-				end)
+				bindVisibleHeartbeat(samplePing, updateDisplay)
 			end,
 		}),
 		statusIconLabel("FPS", {
 			Image = UI.Theme.Image.Pace,
 		}, {
 			function(instance)
-				task.spawn(function()
-					local fps, max, avg, low, sum = 0, 0, 0, 0, 0
-					local buffer, nextAvgUpdate = {}, os.clock()
-					local hbConn: RBXScriptConnection? = nil
+				local fps, max, avg, low, sum = 0, 0, 0, 0, 0
+				local buffer, nextAvgUpdate = {}, os.clock()
 
-					local function sampleFPS()
-						local frameTime = _K.Service.Stats.FrameTime
-						if frameTime > 0 then
-							fps = math.round(1 / frameTime)
-						end
-						max = math.clamp(fps, max, 240)
-						sum += fps
-						table.insert(buffer, fps)
+				local function sampleFPS()
+					local frameTime = _K.Service.Stats.FrameTime
+					if frameTime > 0 then
+						fps = math.round(1 / frameTime)
 					end
+					max = math.clamp(fps, max, 240)
+					sum += fps
+					table.insert(buffer, fps)
+				end
 
-					local function updateDisplay()
-						if #buffer == 0 then
-							sampleFPS()
-						end
-						avg, low, sum, nextAvgUpdate = getAvgLow(buffer, avg, low, sum, nextAvgUpdate)
-						avg = math.clamp(avg, 0, 240)
-
-						local alpha = if max > 0 then math.clamp(fps / max, 0, 1) else 1
-						local color = lerpGreenRed(1 - alpha)
-						instance.Parent.ImageLabel.ImageColor3 = color
-						instance.TextColor3 = color
-						instance.Text = `{avg} fps`
-
-						local tooltip = UI.Class.Tooltip.Cache[instance.Parent]
-						if tooltip then
-							tooltip.Text(
-								`Frames Per Second\n\n<b>1% Low:</b>  {low} fps\n<b>Avg:</b>     {avg} fps\n<b>Max:</b>     {max} fps`
-							)
-						end
+				local function updateDisplay()
+					if #buffer == 0 then
+						sampleFPS()
 					end
+					avg, low, sum, nextAvgUpdate = getAvgLow(buffer, avg, low, sum, nextAvgUpdate)
+					avg = math.clamp(avg, 0, 240)
 
-					local function syncVisible()
-						if dashboard._instance.Visible then
-							if not hbConn then
-								hbConn = _K.Service.Run.Heartbeat:Connect(sampleFPS)
-							end
-							updateDisplay()
-						elseif hbConn then
-							hbConn:Disconnect()
-							hbConn = nil
-						end
+					local alpha = if max > 0 then math.clamp(fps / max, 0, 1) else 1
+					local color = lerpGreenRed(1 - alpha)
+					instance.Parent.ImageLabel.ImageColor3 = color
+					instance.TextColor3 = color
+					instance.Text = `{avg} fps`
+
+					local tooltip = UI.Class.Tooltip.Cache[instance.Parent]
+					if tooltip then
+						tooltip.Text(
+							`Frames Per Second\n\n<b>1% Low:</b>  {low} fps\n<b>Avg:</b>     {avg} fps\n<b>Max:</b>     {max} fps`
+						)
 					end
+				end
 
-					dashboardVisibleSignal:Connect(syncVisible)
-					syncVisible()
-
-					while true do
-						if not dashboard._instance.Visible then
-							dashboardVisibleSignal:Wait()
-							continue
-						end
-						task.wait(1)
-						if dashboard._instance.Visible then
-							updateDisplay()
-						end
-					end
-				end)
+				bindVisibleHeartbeat(sampleFPS, updateDisplay)
 			end,
 		}),
 		UI.new "Spacer" {},
@@ -516,7 +536,11 @@ UI.new "Frame" {
 	},
 }
 
-_K.client.commandBarVisible = UI.property(_K.client.CommandBar.Bar, "Visible")
+if not _K.client.commandBarVisible then
+	_K.client.commandBarVisible = if _K.client.commandBarReady and _K.client.CommandBar
+		then UI.property(_K.client.CommandBar.Bar, "Visible")
+		else UI.signal(false)
+end
 
 local titleBarButtonSize = UI.computed(function()
 	local size = UI.Theme.FontSizeLargest()
@@ -524,7 +548,7 @@ local titleBarButtonSize = UI.computed(function()
 end)
 
 local function toggleCommandBar()
-	if _K.client.CommandBar.Bar.Visible then
+	if _K.client.commandBarVisible:peek() then
 		_K.client.CommandBar.hide()
 	else
 		_K.client.CommandBar.show()
@@ -544,6 +568,7 @@ _K.client.toggleCommandBar = UI.new "Button" {
 	Text = "",
 	Parent = dashboard._instance.Frame.TitleBar,
 	LayoutOrder = 8,
+	Visible = _K.client.commandBarEnabled == true,
 
 	Activated = toggleCommandBar,
 }
@@ -560,256 +585,14 @@ UI.new "Tooltip" {
 	Text = "Command Bar",
 }
 
-local isSelected = UI.signal(false)
-local function dashboardToggle(button)
-	if not _K.client.dashboardEnabled then
-		return
-	end
-	isSelected(button.isSelected)
-	if button.isSelected then
-		UI.Sound.Hover03:Play()
-	else
-		UI.Sound.Hover01:Play()
-		UI.clearActiveStates()
-	end
-	local container = tabs._pages.CurrentPage
-	local page = container and container:FindFirstChildWhichIsA("GuiObject")
-	if page then
-		page.Visible = button.isSelected
-	end
-	dashboard._instance.Visible = button.isSelected
-	if button.isSelected then
-		task.delay(4, _K.client.VIPNotification)
-	end
-end
-
-local function toggleCommandBarWithSound()
-	if _K.client.CommandBar.Bar.Visible then
-		UI.Sound.Hover03:Play()
-		_K.client.CommandBar.hide()
-	else
-		UI.Sound.Hover01:Play()
-		_K.client.CommandBar.show()
-		UI.Haptic.Hover:Play()
-	end
-end
-
-local dashboardButtonPadding = UI.spring(function()
-	return if isSelected() then UDim.new(0, 10) else UDim.new(0, 12)
-end, 8 / math.pi, 0.5)
-
-local fakeButton = { isSelected = false }
-local dashboardButton = UI.new "TextButton" {
-	Parent = UI.TopbarFrame,
-	Name = "KADashboardButton",
-	BackgroundColor3 = Color3.fromRGB(18, 18, 21),
-	BackgroundTransparency = 0.08,
-	Size = UDim2.fromScale(1, 1),
-	SizeConstraint = Enum.SizeConstraint.RelativeYY,
-	Text = "",
-	Visible = false,
-
-	UI.corner(UDim.new(1, 0)),
-	UI.padding(dashboardButtonPadding),
-
-	UI.new "ImageLabel" {
-		BackgroundTransparency = 1,
-		Image = "rbxassetid://71961243872230",
-		Size = UDim2.fromScale(1, 1),
-	},
-
-	Activated = function()
-		fakeButton.isSelected = not fakeButton.isSelected
-		dashboardToggle(fakeButton)
-	end,
-	MouseButton2Click = toggleCommandBarWithSound,
-	TouchLongPress = toggleCommandBarWithSound,
-}
-
-_K.client.dashboardButton = dashboardButton
-
-function _K.client.commandsWindowVisible(visible: boolean)
-	local env = _K.Registry.commands.cmds.env
-	if visible then
-		UI.edit(env.window)({
-			Visible = true,
-			_K.client.dashboard.Commands,
-		})
-		_K.client.dashboard.Commands._instance.Visible = true
-	else
-		local window = rawget(env, "window")
-		if window then
-			window._instance.Visible = false
-		end
-		_K.UI.edit(_K.client.dashboard.Tabs)({
-			_K.client.dashboard.Commands,
-		})
-	end
-end
-
-local function toggleCommandsWindow()
-	local window = rawget(_K.Registry.commands.cmds.env, "window")
-	local inWindow = window ~= nil and _K.client.dashboard.Commands._instance.Parent == window._content
-	_K.client.commandsWindowVisible(not inWindow)
-end
-
-local commandsButton = UI.new "TextButton" {
-	Parent = UI.TopbarFrame,
-	Name = "KACommandsButton",
-	BackgroundColor3 = Color3.fromRGB(18, 18, 21),
-	BackgroundTransparency = 0.08,
-	Size = UDim2.fromScale(1, 1),
-	SizeConstraint = Enum.SizeConstraint.RelativeYY,
-	Text = "",
-	Visible = true,
-
-	UI.corner(UDim.new(1, 0)),
-	UI.padding(12),
-
-	UI.new "ImageLabel" {
-		BackgroundTransparency = 1,
-		Image = UI.Theme.Image.Terminal,
-		Size = UDim2.fromScale(1, 1),
-	},
-
-	UI.new "Frame" {
-		Name = "News",
-		AnchorPoint = Vector2.new(1, 0),
-		BackgroundColor3 = Color3.fromRGB(0, 200, 0),
-		Position = UDim2.new(1, 8, 0, -8),
-		Size = UDim2.fromOffset(8, 8),
-		Visible = _K.client.dashboard.Market.news,
-		ZIndex = 2,
-
-		UI.corner(UDim.new(1, 0)),
-	},
-
-	Activated = toggleCommandsWindow,
-	MouseButton2Click = toggleCommandBarWithSound,
-	TouchLongPress = toggleCommandBarWithSound,
-}
-
-_K.client.commandsButton = commandsButton
-
-task.spawn(function()
-	repeat
-		task.wait()
-	until _K.client.TopbarPlus
-
-	dashboardButton:Destroy()
-	dashboardButton = _K.client.TopbarPlus
-		.new()
-		:setName("KADashboardButton")
-		:setImage(71961243872230)
-		:setImageScale(1)
-		:setOrder(-1)
-		:setEnabled(_K.client.dashboardButtonEnabled)
-		:bindEvent("toggled", dashboardToggle)
-
-	local image = dashboardButton:getInstance("IconImage")
-	if image then
-		UI.padding(dashboardButtonPadding).Parent = image.Parent
-	end
-
-	_K.client.dashboardButton = dashboardButton
-
-	commandsButton:Destroy()
-	commandsButton = _K.client.TopbarPlus
-		.new()
-		:setName("KACommandsButton")
-		:setImage(string.match(UI.Theme.Image.Terminal:peek(), "%d+$"))
-		:setImageScale(1)
-		:setOrder(-1)
-		:setEnabled(_K.client.commandsButtonEnabled)
-		:bindEvent("toggled", toggleCommandsWindow)
-
-	_K.client.commandsButton = commandsButton
-
-	local image2 = commandsButton:getInstance("IconImage")
-	if image2 then
-		UI.padding(12).Parent = image2.Parent
-	end
-
-	local commandsSpot = commandsButton:getInstance("IconSpot")
-	if commandsSpot then
-		UI.new "Frame" {
-			Name = "News",
-			Parent = commandsSpot,
-			AnchorPoint = Vector2.new(1, 0),
-			BackgroundColor3 = Color3.fromRGB(0, 200, 0),
-			Position = UDim2.new(1, -2, 0, 2),
-			Size = UDim2.fromOffset(8, 8),
-			Visible = _K.client.dashboard.Market.news,
-			ZIndex = 2,
-
-			UI.corner(UDim.new(1, 0)),
-		}
-	end
-
-	for _, button in { commandsButton, dashboardButton } do
-		if button.modifyTheme then
-			button:modifyTheme({ "Widget", "BorderSize", 0 })
-		end
-
-		local clickRegion: TextButton? = button:getInstance("ClickRegion")
-		if clickRegion then
-			local _ = clickRegion.MouseButton2Click:Connect(toggleCommandBarWithSound)
-			local _ = clickRegion.TouchLongPress:Connect(toggleCommandBarWithSound)
-		end
-
-		local iconSpot = button:getInstance("IconSpot")
-		if iconSpot then
-			iconSpot.Size = UDim2.fromOffset(44, 44)
-		end
-	end
-end)
-
-function _K.client.openMarket()
-	if not _K.client.dashboardEnabled then
-		return
-	end
-	local market = _K.client.dashboard.Market
-	if market and tabs._containerCache[market._instance] then
-		tabs._pages:JumpTo(tabs._containerCache[market._instance])
-	end
-	if not dashboard._instance.Visible then
-		if _K.client.dashboardButtonEnabled and _K.client.TopbarPlus then
-			dashboardButton:select()
-		else
-			fakeButton.isSelected = true
-			dashboardToggle(fakeButton)
-		end
-	elseif market then
-		market._instance.Visible = true
-	end
-	dashboard:bringToFront()
-end
-
-_K.client.hotkeys.dashboard.callback = function()
-	if not _K.client.dashboardEnabled then
-		return
-	end
-	if _K.client.dashboardButtonEnabled and _K.client.TopbarPlus then
-		if dashboardButton.isSelected then
-			dashboardButton:deselect()
-		else
-			dashboardButton:select()
-		end
-	else
-		fakeButton.isSelected = not fakeButton.isSelected
-		dashboardToggle(fakeButton)
-	end
-end
-
 local _ = dashboard._exitButton._instance.Activated:Connect(function()
-	fakeButton.isSelected = false
-	if _K.client.TopbarPlus then
-		dashboardButton:deselect()
+	if _K.client.closeDashboard then
+		_K.client.closeDashboard()
 	else
-		dashboardToggle(fakeButton)
+		dashboard._instance.Visible = false
 	end
 end)
 
 task.spawn(_K.log, `Dashboard loaded in {math.round((os.clock() - clockStart) * 1000)} ms`, "DEBUG")
 
-return _K.client.dashboard
+return dashboardTable

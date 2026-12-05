@@ -16,17 +16,23 @@ local Registry = {
 
 --- Makes an Enum argument type definition
 function Registry.makeEnumType(typeName: string, enumItems: { EnumItem | string })
-	local suggestions = Util.Suggest.new(enumItems)
+	local suggestions
+	local function getSuggestions()
+		if not suggestions then
+			suggestions = Util.Suggest.new(enumItems)
+		end
+		return suggestions
+	end
 	return {
 		displayName = typeName,
 		validate = function(text)
-			return Util.Suggest.query(text, suggestions)[1] ~= nil, `Invalid {typeName}`
+			return Util.Suggest.query(text, getSuggestions())[1] ~= nil, `Invalid {typeName}`
 		end,
 		parse = function(text)
-			return Util.Suggest.query(text, suggestions, enumItems)[1][3]
+			return Util.Suggest.query(text, getSuggestions(), enumItems)[1][3]
 		end,
 		suggestions = function(text)
-			return suggestions, enumItems
+			return getSuggestions(), enumItems
 		end,
 	}
 end
@@ -46,7 +52,16 @@ local function commandSort(a, b)
 	return #a < #b
 end
 
-local debounceSort = Util.Function.debounce(0.2, table.sort)
+local commandNamesDirty = false
+local commandNamesSortQueued = false
+
+local function flushCommandNamesSort()
+	commandNamesSortQueued = false
+	if commandNamesDirty then
+		commandNamesDirty = false
+		table.sort(Registry.commandNames, commandSort)
+	end
+end
 
 local function cacheCommandNames(command, oldCommand)
 	local name = string.lower(command.name)
@@ -72,11 +87,18 @@ local function cacheCommandNames(command, oldCommand)
 			table.insert(Registry.commandNames, alias)
 		end
 	end
-	debounceSort(Registry.commandNames, commandSort)
+	commandNamesDirty = true
+	if not commandNamesSortQueued then
+		commandNamesSortQueued = true
+		task.defer(flushCommandNamesSort)
+	end
 end
 
 --- Finds the command alias with the lowest Levenshtein distance to the provided alias.
 function Registry.suggestCommandAlias(alias: string): string
+	if commandNamesDirty then
+		flushCommandNamesSort()
+	end
 	if #alias > 32 then
 		alias = string.sub(alias, 1, 32)
 	end
@@ -225,8 +247,8 @@ function Registry.registerCommand(_K: any, commandObject: Type.CommandDefinition
 	end
 
 	Registry.commands[lowerName] = commandObject
+	cacheCommandNames(commandObject, oldCommand)
 	Hook.commandRegistered:Fire(commandObject)
-	task.defer(cacheCommandNames, commandObject, oldCommand)
 
 	if commandObject.aliases then
 		for _, alias in commandObject.aliases do

@@ -32,6 +32,12 @@ end
 
 return function(_K, text, cursorPosition)
 	local from = LocalPlayer.UserId
+	local function isAuthorized(commandDefinition: any): boolean
+		if commandDefinition.LocalPlayerAuthorized then
+			return true
+		end
+		return _K.Process.isActiveViewAs ~= nil and _K.Process.isActiveViewAs(_K, from, commandDefinition)
+	end
 	local data = {
 		commands = {},
 		message = text,
@@ -125,7 +131,7 @@ return function(_K, text, cursorPosition)
 			elseif commandDefinition then
 				local command = Command.new(_K, commandAlias, commandDefinition, commandArray, from, text)
 				table.insert(data.commands, command)
-				if not commandDefinition.LocalPlayerAuthorized then
+				if not isAuthorized(commandDefinition) then
 					data.hasInvalidCommand = true
 					local message = restrictedMessage(commandText, commandDefinition)
 					table.insert(data.invalid, { message, commandPos, commandText })
@@ -161,7 +167,7 @@ return function(_K, text, cursorPosition)
 			for _, suggestionData in rawSuggestions do
 				local cmd = suggestionData[3]
 				if cmd then
-					if cmd.LocalPlayerAuthorized then
+					if isAuthorized(cmd) then
 						table.insert(data.suggestions, suggestionData)
 						data.validSuggestion = true
 					else
@@ -182,7 +188,7 @@ return function(_K, text, cursorPosition)
 			end
 
 			if commandDefinition then
-				if commandDefinition.LocalPlayerAuthorized then
+				if isAuthorized(commandDefinition) then
 					local command = Command.new(_K, commandAlias, commandDefinition, commandArray, from, text)
 					local ok = command:validate()
 					if not ok and command.invalidArg and not command.argMissing then
@@ -227,7 +233,7 @@ return function(_K, text, cursorPosition)
 			data.cursorInvalid = true
 			table.insert(data.invalid, { feedback, commandPos, commandText })
 			continue
-		elseif not commandDefinition.LocalPlayerAuthorized then
+		elseif not isAuthorized(commandDefinition) then
 			local message = restrictedMessage(commandText, commandDefinition)
 			data.hasInvalidCommand = true
 			data.cursorInvalid = true

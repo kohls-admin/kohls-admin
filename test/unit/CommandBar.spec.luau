@@ -320,6 +320,94 @@ describe("Client and UI", function()
 			end
 		)
 
+		test(
+			"CompletionData allows active viewas/unviewas and suggests roles via useRealRank under a spoofed role",
+			function()
+				local world = sert.sim.new({ backing = true })
+				local server = world:server()
+				local client = server:client(1, "Player1")
+				local cliMounted = setupClientEnv(client, { mockRemote = true })
+
+				local _K = cliMounted:requireK()
+				Harness.seedRoles(_K.Data)
+				_K.IsClient = true
+				_K.LocalPlayer = cliMounted.env.Players.LocalPlayer
+				_K.Data.settings.prefix = { ";" }
+				_K.Data.settings.splitKey = " "
+				_K.client = {
+					playerPrefix = _K.Flux.signal(";"),
+					settings = {
+						prefix = _K.Flux.signal({ ";" }),
+						onlyShowUsableCommands = _K.Flux.signal(false),
+					},
+					hotkeys = {},
+				}
+
+				for _, cmd in _K.Registry.commands do
+					cmd.LocalPlayerAuthorized = _K.Auth.roleCanUseCommand("everyone", cmd)
+					cmd.RestrictedToRole = _K.Data.roles.superadmin
+				end
+
+				if _K.Registry.commands.version then
+					_K.Registry.commands.version.LocalPlayerAuthorized = true
+				end
+
+				local viewasCmd = _K.Registry.commands.viewas
+				sert.eq(viewasCmd ~= nil, true)
+				viewasCmd.LocalPlayerAuthorized = false
+
+				local CompletionData = cliMounted.env:require(cliMounted.Client.CommandBar.CompletionData)
+
+				-- While viewas is inactive and spoofed/unauthorized, CompletionData restricts ;viewas
+				viewasCmd.env.active = false
+				local dInactive = CompletionData(_K, ";viewas ", 9)
+				sert.eq(dInactive.hasInvalidCommand, true)
+				sert.eq(#dInactive.invalid > 0, true)
+
+				-- While viewas is active with real superadmin backing, CompletionData allows ;viewas / ;unviewas and suggests roles
+				viewasCmd.env.active = true
+				viewasCmd.env.originalMember = {
+					name = "Player1",
+					roles = { "superadmin" },
+					persist = {},
+				}
+
+				local dViewAsArgs = CompletionData(_K, ";viewas ", 9)
+				sert.eq(dViewAsArgs.hasInvalidCommand, false)
+				sert.eq(dViewAsArgs.cursorInvalid, false)
+				sert.eq(#dViewAsArgs.invalid, 0)
+				sert.eq(dViewAsArgs.commandDefinition, viewasCmd)
+				local hasAdminSuggestion = false
+				for _, sug in dViewAsArgs.suggestions or {} do
+					if sug[1] == "admin" or sug[1] == "mod" then
+						hasAdminSuggestion = true
+						break
+					end
+				end
+				sert.eq(hasAdminSuggestion, true)
+
+				local dUnviewAs = CompletionData(_K, ";unviewas", 10)
+				sert.eq(dUnviewAs.hasInvalidCommand, false)
+				sert.eq(#dUnviewAs.invalid, 0)
+				sert.eq(dUnviewAs.commandDefinition, viewasCmd)
+				local unviewMarkedValid = false
+				for _, sug in dUnviewAs.suggestions or {} do
+					if sug[1] == "unviewas" and sug[4] ~= true then
+						unviewMarkedValid = true
+						break
+					end
+				end
+				sert.eq(unviewMarkedValid, true)
+
+				local dChained = CompletionData(_K, ";viewas mod ;version", 21)
+				sert.eq(dChained.hasInvalidCommand, false)
+				sert.eq(#dChained.invalid, 0)
+
+				-- LocalPlayerAuthorized itself stays false so the spoofed Commands tab stays accurate
+				sert.eq(viewasCmd.LocalPlayerAuthorized, false)
+			end
+		)
+
 		do
 			local cbSut: any = nil
 			local cbSutMutant: any = nil
@@ -398,6 +486,7 @@ describe("Client and UI", function()
 				cbSut = {
 					world = world,
 					env = cliMounted.env,
+					mounted = cliMounted,
 					_K = _K,
 					UI = UI,
 					CompletionData = CompletionData,
@@ -661,6 +750,58 @@ describe("Client and UI", function()
 					end,
 				},
 			}, { runs = 12, length = 12 })
+
+			test(
+				"FormatInput normalizes prefixes, trims whitespace, escapes RichText, and prevents re-entrancy",
+				function()
+					local sut = getOrCreateCommandBarSut()
+					local FormatInput = sut.env:require(sut.mounted.Client.CommandBar.FormatInput)
+					local formatInput = FormatInput.create(sut._K)
+
+					local displayText = ""
+					local reentrantCalls = 0
+					local fakeInput: any
+					fakeInput = {
+						_input = { Text = "fly", CursorPosition = 1 },
+						SetValue = function(self, value: string)
+							self._input.Text = value
+							if reentrantCalls == 0 then
+								reentrantCalls += 1
+								formatInput(self)
+							end
+						end,
+						DisplayText = function(text: string)
+							displayText = text
+						end,
+					}
+
+					-- Prepends prefix + prevents re-entrancy inside SetValue
+					formatInput(fakeInput)
+					sert.eq(fakeInput._input.Text, ";fly")
+					sert.eq(displayText, ";fly")
+
+					-- Trims whitespace after prefix
+					fakeInput._input.Text = ";   speed me 50"
+					formatInput(fakeInput)
+					sert.eq(fakeInput._input.Text, ";speed me 50")
+					sert.eq(displayText, ";speed me 50")
+
+					-- Removes duplicate non-word starting prefix
+					fakeInput._input.Text = ";;jump"
+					formatInput(fakeInput)
+					sert.eq(fakeInput._input.Text, ";jump")
+
+					-- Escapes RichText into DisplayText
+					fakeInput._input.Text = ";m <b>hi</b>"
+					formatInput(fakeInput)
+					sert.eq(displayText, ";m &lt;b&gt;hi&lt;/b&gt;")
+
+					-- CommandBar._K.client.updateCommandInput delegates cleanly to FormatInput
+					fakeInput._input.Text = "kill"
+					sut._K.client.updateCommandInput(fakeInput)
+					sert.eq(fakeInput._input.Text, ";kill")
+				end
+			)
 		end
 	end)
 end)

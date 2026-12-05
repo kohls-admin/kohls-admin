@@ -3804,6 +3804,83 @@ describe("Chat and Server · Saved logs, sync hooks & 60s command log reveal", f
 			sert.eq(_K.Data.logs[#_K.Data.logs][1], ";say fulllocal")
 
 			_K.Data.members = origMembers
+
+			-- 4. Data.initialize releases waiters and ensureLogsLoaded / ensureServersLoaded reset loading flags on throw
+			local origLoadStore = _K.Data.Store.loadStore
+			local origGetAsync = _K.Data.Store.getAsync
+			_K.Data.Store.loadStore = function()
+				sh.env.task.wait(0.1)
+				error("simulated loadStore crash")
+			end
+			local waiterResumed = false
+			server:spawn(function()
+				_K.Data.initialize()
+			end)
+			server:spawn(function()
+				_K.Data.logsLoaded = false
+				_K.Data.ensureLogsLoaded()
+				waiterResumed = true
+			end)
+			world:run(0.05)
+			sert.eq(waiterResumed, false)
+			world:run(0.15)
+			sert.eq(waiterResumed, true)
+			sert.eq(_K.Data.canSave, false)
+			_K.Data.Store.loadStore = origLoadStore
+
+			-- ensureLogsLoaded resets logsLoading even if getAsync/metadata throws
+			_K.Data.canSave = true
+			_K.Data.settings.saveLogs = true
+			_K.Data.SEPARATE_DATASTORE = false
+			_K.Data.logsLoaded = false
+			local logCalls = 0
+			_K.Data.Store.getAsync = function(key)
+				logCalls += 1
+				if key == "Logs_1" then
+					return true,
+						"bad",
+						{
+							GetMetadata = function()
+								error("simulated metadata throw")
+							end,
+						}
+				end
+				return true, nil, nil
+			end
+			_K.Data.ensureLogsLoaded()
+			-- A second call must not spinlock (logsLoading was reset to false)
+			local secondLogsFinished = false
+			_K.Data.Store.getAsync = function()
+				return true, nil, nil
+			end
+			server:spawn(function()
+				_K.Data.ensureLogsLoaded()
+				secondLogsFinished = true
+			end)
+			world:run(0.1)
+			sert.eq(logCalls >= 1, true)
+			sert.eq(secondLogsFinished, true)
+			sert.eq(_K.Data.logsLoaded, true)
+
+			-- ensureServersLoaded resets serversLoading even if getAsync throws
+			_K.Data.serversLoaded = false
+			_K.Data.Store.getAsync = function()
+				error("simulated servers getAsync throw")
+			end
+			_K.Data.ensureServersLoaded(true)
+			local secondServersFinished = false
+			_K.Data.Store.getAsync = function()
+				return true, nil, nil
+			end
+			server:spawn(function()
+				_K.Data.ensureServersLoaded(true)
+				secondServersFinished = true
+			end)
+			world:run(0.1)
+			sert.eq(secondServersFinished, true)
+			sert.eq(_K.Data.serversLoaded, true)
+
+			_K.Data.Store.getAsync = origGetAsync
 			server:shutdown()
 		end
 	)

@@ -2282,6 +2282,45 @@ describe("Client and UI · Slider & Window Regressions", function()
 
 		sel._instance:Destroy()
 	end)
+
+	test("UI.Class, UI.Sound, and UI.Haptic support __iter without eager construction", function()
+		local _world, _env, UI = newClientEnvUI()
+		sert.eq(rawget(UI.Class, "Window"), nil)
+		sert.eq(rawget(UI.Sound, "Hover01"), nil)
+		sert.eq(rawget(UI.Haptic, "Click"), nil)
+
+		local classes: { [string]: any } = {}
+		local classCount = 0
+		for k, v in UI.Class do
+			classCount += 1
+			classes[k] = v
+		end
+		sert.eq(classCount >= 3, true)
+		sert.ok(classes.Window)
+		sert.ok(classes.Select)
+		sert.ok(classes.Button)
+
+		local sounds: { [string]: any } = {}
+		local soundCount = 0
+		for k, v in UI.Sound do
+			soundCount += 1
+			sounds[k] = v
+		end
+		sert.eq(soundCount >= 2, true)
+		sert.ok(sounds.Hover01)
+		sert.ok(sounds.Hover03)
+
+		local haptics: { [string]: any } = {}
+		local hapticCount = 0
+		for k, v in UI.Haptic do
+			hapticCount += 1
+			haptics[k] = v
+		end
+		sert.eq(hapticCount, 3)
+		sert.ok(haptics.Click)
+		sert.ok(haptics.Hover)
+		sert.ok(haptics.Notification)
+	end)
 end)
 
 do
