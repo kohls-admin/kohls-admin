@@ -59,12 +59,12 @@ benign_calls = ['Util\.Defer\.wait']
 "src/Shared/DefaultTypes" = "@file=DefaultTypes"
 "src/Shared/DefaultCommands" = "@file=DefaultCommands,GlobalAndPollCommands"
 "src/Shared/DefaultAddons" = "@file=DefaultCommands,GlobalAndPollCommands,KAI"
-"src/Shared/VIP" = "@file=DefaultCommands,GlobalAndPollCommands"
+"src/Shared/VIP" = "@file=DefaultCommands,GlobalAndPollCommands,GroupCatalog,ScriptedUGC"
 "src/Client/UI/init.luau" = "@file=UIEngine"
 "src/Client/UI/Classes" = "@file=UIEngine"
 "src/Client/Explorer/ExplorerOrder.luau" = "@file=UIEngine"
 "src/Client/CommandBar/CompletionData.luau" = "@file=CommandBar"
-"src/Client" = "@file=UIEngine,CommandBar,ClientDashboard"
+"src/Client" = "@file=UIEngine,CommandBar,ClientDashboard,ScriptedUGC"
 
 [lint]
 paths = ["model", "src", "test/unit", "test/runner", "test/sert.luau"]

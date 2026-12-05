@@ -68,6 +68,7 @@ local Data = {
 	serversLoaded = false,
 	localOnlyLogs = setmetatable({}, { __mode = "k" }),
 	_skipNextAnnounceSync = nil :: (boolean | { [number]: any })?,
+	beginInitialize = function() end,
 	ensureLogsLoaded = function() end,
 	ensureServersLoaded = function(_silent: boolean?) end,
 	subscribeTopic = function(_topic: string, _callback: (any) -> ()): any
@@ -197,6 +198,8 @@ local Data = {
 
 		addToCharts = true,
 		vip = true,
+		marketAnnouncements = true,
+		cosmeticDiscovery = true,
 
 		chatCommands = true,
 		chatCommandsNotification = true,

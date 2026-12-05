@@ -89,15 +89,35 @@ local function createEmotePreviewViewport(UI: any, previewCamera: Camera, worldM
 	}
 end
 
+local function formatEmoteArg(_K: any, name: string): string
+	local splitKey = _K.Data.settings and _K.Data.settings.splitKey
+	if type(splitKey) == "string" and splitKey ~= "" and string.find(name, splitKey, 1, true) then
+		return `"{name}"`
+	end
+	return name
+end
+
 local function createEmoteUnlockButton(_K: any, UI: any, env: any, state: any)
 	return UI.new "TextButton" {
 		Name = "Unlock",
 		AnchorPoint = Vector2.new(0.5, 1),
 		AutomaticSize = Enum.AutomaticSize.XY,
-		BackgroundColor3 = Color3.fromRGB(51, 95, 255),
+		BackgroundColor3 = function()
+			if state.previewAccessible() then
+				return if env.emoteId() == state.previewIdSignal()
+					then Color3.fromRGB(200, 0, 0)
+					else Color3.fromRGB(0, 175, 70)
+			end
+			return Color3.fromRGB(51, 95, 255)
+		end,
 		FontFace = Font.new("rbxassetid://12187365364", Enum.FontWeight.Bold, Enum.FontStyle.Normal),
 		Position = UDim2.new(0.5, 0, 1, -38),
-		Text = "UNLOCK",
+		Text = function()
+			if state.previewAccessible() then
+				return if env.emoteId() == state.previewIdSignal() then "STOP" else "PLAY"
+			end
+			return "UNLOCK"
+		end,
 		TextColor3 = Color3.new(1, 1, 1),
 		TextSize = 28,
 
@@ -110,6 +130,22 @@ local function createEmoteUnlockButton(_K: any, UI: any, env: any, state: any)
 				return
 			end
 			local item = _K.Data.emoteItemFromId and _K.Data.emoteItemFromId[previewId]
+			if state.previewAccessible:peek() then
+				if env.emoteId:peek() == previewId then
+					_K.UI.Sound.Hover01:Play()
+					if env.playEmote then
+						env.playEmote()
+					end
+				elseif item and item.name then
+					_K.UI.Sound.Hover03:Play()
+					_K.Process.runCommands(
+						_K,
+						_K.LocalPlayer.UserId,
+						`{_K.getCommandPrefix()}emote me {formatEmoteArg(_K, item.name)}`
+					)
+				end
+				return
+			end
 			if item and item.canSell == false then
 				if _K.Data.settings.vip and _K.PromptPurchaseVIP then
 					env.preview.Visible = false
@@ -208,11 +244,29 @@ end
 local function setupEmotePreviewModel(_K: any, env: any, worldModel: WorldModel, state: any)
 	local pendingId: any = nil
 	local hasPending = false
+	local animTrack: AnimationTrack? = nil
 
-	function env.updatePreview(id)
-		pendingId = id
-		hasPending = true
+	local function stopTrack()
+		if animTrack then
+			animTrack:Stop()
+			animTrack:Destroy()
+			animTrack = nil
+		end
+	end
+
+	if env.preview then
+		local _ = env.preview:GetPropertyChangedSignal("Visible"):Connect(function()
+			if not env.preview.Visible then
+				stopTrack()
+			end
+		end)
+	end
+
+	local function syncPreviewHeader(id: any)
 		state.previewId = id
+		if state.syncPreviewAction then
+			state.syncPreviewAction(id)
+		end
 		if id then
 			state.cameraAngleX = 0
 			state.cameraAngleY = 180
@@ -222,9 +276,17 @@ local function setupEmotePreviewModel(_K: any, env: any, worldModel: WorldModel,
 			if item and env.preview then
 				env.preview.Title.Text = item.name
 			end
-			if env.preview then
-				env.preview.Visible = true
-			end
+		end
+	end
+
+	function env.updatePreview(id)
+		pendingId = id
+		hasPending = true
+		syncPreviewHeader(id)
+		if id and env.preview then
+			env.preview.Visible = true
+		elseif not id then
+			stopTrack()
 		end
 	end
 
@@ -256,26 +318,14 @@ local function setupEmotePreviewModel(_K: any, env: any, worldModel: WorldModel,
 		end
 
 		local anim: Animation = Instance.new("Animation")
-		local animTrack: AnimationTrack?
 
 		local function applyPreview(id)
-			if animTrack then
-				animTrack:Stop()
-				animTrack:Destroy()
-				animTrack = nil
-			end
-			state.previewId = id
+			stopTrack()
+			syncPreviewHeader(id)
 			if id then
-				state.cameraAngleX = 0
-				state.cameraAngleY = 180
-				state.cameraZ = 9
-				state.updateCamera()
 				local item = _K.Data.emoteItemFromId and _K.Data.emoteItemFromId[id]
-				if item then
-					if env.preview then
-						env.preview.Title.Text = item.name
-					end
-					if item.animationId and item.animationId ~= 0 then
+				if item and item.animationId and item.animationId ~= 0 then
+					if not env.preview or env.preview.Visible then
 						anim.AnimationId = "rbxassetid://" .. item.animationId
 						local track: AnimationTrack = animator:LoadAnimation(anim)
 						track.Looped = true
@@ -287,10 +337,10 @@ local function setupEmotePreviewModel(_K: any, env: any, worldModel: WorldModel,
 		end
 
 		function env.updatePreview(id)
-			applyPreview(id)
 			if id and env.preview then
 				env.preview.Visible = true
 			end
+			applyPreview(id)
 		end
 
 		if hasPending then
@@ -314,7 +364,18 @@ local function connectEmoteBulkPurchase(_K: any, env: any, emoteId: any, ownsEmo
 		end
 		local updated = false
 		for _, resultItem in results.Items do
-			local itemId = type(resultItem) == "table" and tonumber(resultItem.Id or resultItem.id)
+			if type(resultItem) ~= "table" then
+				continue
+			end
+			local itemStatus = resultItem.Status or resultItem.status
+			if
+				itemStatus ~= nil
+				and itemStatus ~= Enum.MarketplaceItemPurchaseStatus.Success
+				and itemStatus ~= Enum.MarketplaceItemPurchaseStatus.AlreadyOwned
+			then
+				continue
+			end
+			local itemId = tonumber(resultItem.Id or resultItem.id)
 			local emoteItem = itemId and _K.Data.emoteItemFromId and _K.Data.emoteItemFromId[itemId]
 			if type(emoteItem) == "table" then
 				emoteItem.owned = true
@@ -322,8 +383,13 @@ local function connectEmoteBulkPurchase(_K: any, env: any, emoteId: any, ownsEmo
 				if emoteId:peek() == itemId then
 					ownsEmote(true)
 				end
-				if state.previewId == itemId and rawget(env, "preview") then
-					env.preview.Visible = false
+				if state.previewId == itemId then
+					if state.syncPreviewAction then
+						state.syncPreviewAction(itemId)
+					end
+					if rawget(env, "preview") then
+						env.preview.Visible = false
+					end
 				end
 			end
 		end
@@ -331,6 +397,9 @@ local function connectEmoteBulkPurchase(_K: any, env: any, emoteId: any, ownsEmo
 		local emotesScroller = emotesEnv and rawget(emotesEnv, "scroller")
 		if updated and emotesScroller then
 			emotesScroller:render(true)
+		end
+		if updated and _K.client and _K.client.onEmotesUpdated then
+			_K.client.onEmotesUpdated()
 		end
 	end)
 end
@@ -348,17 +417,61 @@ local function createEmoteControlWindow(_K: any, UI: any, env: any, emoteId: any
 			end,
 		},
 	}
+	local lastSpeedSyncAt = 0
+	local pendingSpeedSync = false
 	local speed = UI.new "Slider" {
 		[UI.Hook] = {
 			Value = function(alpha: number)
+				if env._suppressSpeedHook then
+					return
+				end
 				if env.playing then
 					env.playing:AdjustSpeed(alpha * 2)
+					local syncSwitch = rawget(env, "sync")
+					if syncSwitch and syncSwitch.Value:peek() and emoteId:peek() then
+						local now = os.clock()
+						if now - lastSpeedSyncAt >= 0.25 then
+							lastSpeedSyncAt = now
+							pendingSpeedSync = false
+							_K.Remote.EmoteSync:Fire(true, emoteId:peek(), math.clamp(alpha * 2, 0.1, 2))
+						elseif not pendingSpeedSync then
+							pendingSpeedSync = true
+							task.delay(0.25, function()
+								pendingSpeedSync = false
+								local sw = rawget(env, "sync")
+								local curId = emoteId:peek()
+								if env.playing and sw and sw.Value:peek() and type(curId) == "number" then
+									lastSpeedSyncAt = os.clock()
+									_K.Remote.EmoteSync:Fire(
+										true,
+										curId,
+										math.clamp(env.speed.Value:peek() * 2, 0.1, 2)
+									)
+								end
+							end)
+						end
+					end
+				end
+			end,
+		},
+	}
+	local syncSwitch = UI.new "Switch" {
+		Value = false,
+		[UI.Hook] = {
+			Value = function(syncing: boolean)
+				local currentId = emoteId:peek()
+				if syncing and env.playing and type(currentId) == "number" then
+					local playSpeed = math.clamp(env.speed.Value:peek() * 2, 0.1, 2)
+					_K.Remote.EmoteSync:Fire(true, currentId, playSpeed)
+				else
+					_K.Remote.EmoteSync:Fire(false)
 				end
 			end,
 		},
 	}
 	env.looped = looped
 	env.speed = speed
+	env.sync = syncSwitch
 
 	local window = UI.new "Window" {
 		Parent = UI.LayerTopInset,
@@ -370,6 +483,19 @@ local function createEmoteControlWindow(_K: any, UI: any, env: any, emoteId: any
 		UI.new "List" {
 			UI.new "ListItem" { Text = "Looped", looped },
 			UI.new "ListItem" { Text = "Speed", speed },
+			UI.new "ListItem" {
+				Text = "Sync",
+				Tooltip = "Share your beat so others can dance in sync with you.",
+				Visible = function()
+					local vipOn = _K.client
+						and _K.client.settings
+						and _K.client.settings.vip
+						and _K.client.settings.vip()
+					local disc = _K.client and _K.client.settings and _K.client.settings.cosmeticDiscovery
+					return vipOn and (not disc or disc() ~= false) and emoteId() ~= nil
+				end,
+				syncSwitch,
+			},
 		},
 	}
 
@@ -414,13 +540,21 @@ local function createEmoteControlWindow(_K: any, UI: any, env: any, emoteId: any
 end
 
 local function createPlayEmote(_K: any, env: any, emoteId: any, ownsEmote: any)
-	return function(animation: number, loop: boolean?, speed: number?)
+	return function(animation: number, loop: boolean?, speed: number?, syncStartTime: number?)
 		if env.playing then
-			env.playing:Stop()
-			env.playing:Destroy()
+			local prev = env.playing
 			env.playing = nil
+			prev:Stop()
+			prev:Destroy()
 			emoteId:set(nil)
 			ownsEmote(false)
+			if type(animation) ~= "number" then
+				local syncSwitch = rawget(env, "sync")
+				if syncSwitch and syncSwitch.Value:peek() then
+					syncSwitch.Value(false)
+				end
+				_K.Remote.EmoteSync:Fire(false)
+			end
 		end
 
 		if type(animation) ~= "number" then
@@ -457,15 +591,32 @@ local function createPlayEmote(_K: any, env: any, emoteId: any, ownsEmote: any)
 			end)
 		end
 
-		-- the slider's hook applies its speed on the next flush, so play at the same clamped speed
+		-- Suppress slider hook during programmatic speed updates to avoid redundant speed/sync churn.
 		local playSpeed = math.clamp(speed or 1, 0, 2)
+		env._suppressSpeedHook = true
 		env.speed.Value(playSpeed / 2)
-
-		if not playing.Looped then
-			playing.Stopped:Once(function()
-				playing:Destroy()
-			end)
+		if _K.UI and _K.UI.flush then
+			_K.UI.flush()
 		end
+		env._suppressSpeedHook = false
+
+		playing.Stopped:Once(function()
+			if env.playing == playing then
+				env.playing = nil
+				emoteId:set(nil)
+				ownsEmote(false)
+				local sw = rawget(env, "sync")
+				if sw and sw.Value:peek() then
+					sw.Value(false)
+				end
+				_K.Remote.EmoteSync:Fire(false)
+				local window = rawget(env, "window")
+				if window then
+					window._instance.Visible = false
+				end
+			end
+			pcall(playing.Destroy, playing)
+		end)
 
 		local id = _K.Data.animationToEmoteId[animation]
 		local emoteItem = id and _K.Data.emoteItemFromId[id]
@@ -486,6 +637,24 @@ local function createPlayEmote(_K: any, env: any, emoteId: any, ownsEmote: any)
 		playing:Play(0.1, 99, playSpeed)
 		env.playing = playing
 		env.window._instance.Visible = true
+
+		if type(syncStartTime) == "number" then
+			task.spawn(function()
+				local started = os.clock()
+				while playing.Length <= 0 and os.clock() - started < 1 do
+					task.wait()
+				end
+				if env.playing == playing and playing.Length > 0 then
+					local elapsed = math.max(0, workspace:GetServerTimeNow() - syncStartTime)
+					playing.TimePosition = (elapsed * math.max(playSpeed, 0.01)) % playing.Length
+				end
+			end)
+		end
+
+		local syncSwitch = rawget(env, "sync")
+		if syncSwitch and syncSwitch.Value:peek() and type(id) == "number" then
+			_K.Remote.EmoteSync:Fire(true, id, math.clamp(playSpeed, 0.1, 2))
+		end
 
 		return playing
 	end
@@ -512,6 +681,9 @@ local function createEmotesPlayButton(_K: any, UI: any, EMOTE: any, item: any)
 
 		function(button)
 			local _ = button.Activated:Connect(function()
+				if not item.lineData then
+					return
+				end
 				if not item.lineData.owned and not hasEmoteAccess(_K, _K.LocalPlayer.UserId, _K.LocalPlayer) then
 					if EMOTE.updatePreview then
 						EMOTE.updatePreview(item.lineData.emoteId)
@@ -521,17 +693,7 @@ local function createEmotesPlayButton(_K: any, UI: any, EMOTE: any, item: any)
 					end
 					return
 				end
-				if EMOTE.emoteId:peek() == item.lineData.emoteId then
-					_K.UI.Sound.Hover01:Play()
-					EMOTE.playEmote()
-				else
-					_K.UI.Sound.Hover03:Play()
-					local name = item.lineData.name
-					if string.find(name, _K.Data.settings.splitKey, 1, true) then
-						name = `"{name}"`
-					end
-					_K.Process.runCommands(_K, _K.LocalPlayer.UserId, `{_K.getCommandPrefix()}emote me {name}`)
-				end
+				EMOTE.playEmoteItem(item.lineData)
 			end)
 			local hovering = UI.Interact.hover(button)
 			UI.edit(button)({
@@ -808,7 +970,7 @@ return {
 				local role = context._K.Auth.getRoleFromRank(context._K.Data.settings.dashboardRank)
 				return `Dashboard has been restricted to {role.name}+.`
 			end
-			if not context._K.client.dashboard.Window.Visible then
+			if not context._K.client.dashboardReady or not context._K.client.dashboard.Window._instance.Visible then
 				context._K.client.hotkeys.dashboard.callback()
 			end
 			return
@@ -928,6 +1090,13 @@ return {
 				for _, logType in context.env.typeMap[match] do
 					context._K.client.dashboard.Logs.logTypeFilter[logType](true)
 				end
+				if match == "CHAT" and context._K.client.platformIntegratedChat and not context.env.picNotified then
+					context.env.picNotified = true
+					context._K.Notify({
+						From = "_K",
+						Text = "Chat logs are unavailable when Platform-Integrated Chat is enabled. Use Roblox's read-only chat moderation permission instead.",
+					})
+				end
 			end
 		end,
 	},
@@ -979,13 +1148,34 @@ return {
 		},
 		envClient = function(_K)
 			local UI = _K.UI
-			local env = {
+			local env: { [string]: any } = {
 				playing = nil,
 			}
 
 			local emoteId = UI.signal(nil)
 			local ownsEmote = UI.signal(false)
 			env.emoteId = emoteId
+			env.hasEmoteAccess = function(): boolean
+				return hasEmoteAccess(_K, _K.LocalPlayer.UserId, _K.LocalPlayer)
+			end
+			env.playEmoteItem = function(emoteItem: any)
+				if not emoteItem then
+					return
+				end
+				if emoteId:peek() == emoteItem.emoteId then
+					_K.UI.Sound.Hover01:Play()
+					if env.playEmote then
+						env.playEmote()
+					end
+				elseif emoteItem.name then
+					_K.UI.Sound.Hover03:Play()
+					_K.Process.runCommands(
+						_K,
+						_K.LocalPlayer.UserId,
+						`{_K.getCommandPrefix()}emote me {formatEmoteArg(_K, emoteItem.name)}`
+					)
+				end
+			end
 
 			local built = false
 			local earlyPendingId: any = nil
@@ -999,7 +1189,7 @@ return {
 
 				local worldModel = Instance.new("WorldModel")
 				local previewCamera = UI.new "Camera" {}
-				local state = {
+				local state: any = {
 					cameraAngleX = 0,
 					cameraAngleY = 180,
 					cameraZ = 9,
@@ -1007,7 +1197,19 @@ return {
 					startAngleX = 0,
 					startAngleY = 0,
 					previewId = nil,
+					previewIdSignal = UI.signal(nil),
+					previewAccessible = UI.signal(false),
 				}
+				function state.syncPreviewAction(id: any)
+					state.previewIdSignal(id)
+					if not id then
+						state.previewAccessible(false)
+						return
+					end
+					local item = _K.Data.emoteItemFromId and _K.Data.emoteItemFromId[id]
+					local owned = type(item) == "table" and item.owned == true
+					state.previewAccessible(owned)
+				end
 
 				local cameraStartCFrame = CFrame.new(0, 3, 0)
 					* CFrame.fromOrientation(math.rad(state.cameraAngleX), math.rad(state.cameraAngleY), 0)
@@ -1079,11 +1281,237 @@ return {
 			env.playEmote = playEmote
 			local _ = _K.Remote.Emote:Connect(playEmote)
 
+			local localPlayer = _K.LocalPlayer or _K.Service.Players.LocalPlayer
+			if localPlayer then
+				local _ = localPlayer.CharacterAdded:Connect(function()
+					if env.playing then
+						local prev = env.playing
+						env.playing = nil
+						pcall(prev.Stop, prev)
+						pcall(prev.Destroy, prev)
+					end
+					emoteId:set(nil)
+					ownsEmote(false)
+					local sw = rawget(env :: any, "sync")
+					if sw and sw.Value:peek() then
+						sw.Value(false)
+					end
+					_K.Remote.EmoteSync:Fire(false)
+					local window = rawget(env :: any, "window")
+					if window then
+						window._instance.Visible = false
+					end
+				end)
+			end
+
+			local function joinSyncedEmote(targetPlayer: Player)
+				if not targetPlayer or not targetPlayer.Parent then
+					return
+				end
+				if targetPlayer:GetAttribute("_KEmoteSync") ~= true then
+					return
+				end
+				local targetEmoteId = targetPlayer:GetAttribute("_KEmoteId")
+				if type(targetEmoteId) ~= "number" then
+					return
+				end
+				local animId = _K.Data.emoteToAnimationId and _K.Data.emoteToAnimationId[targetEmoteId]
+
+				task.spawn(function()
+					local allowed = hasEmoteAccess(_K, _K.LocalPlayer.UserId, _K.LocalPlayer)
+					if not allowed then
+						local ok, owned = _K.Util.Retry(function()
+							return _K.Service.Marketplace:PlayerOwnsAssetAsync(_K.LocalPlayer, targetEmoteId)
+						end, 2)
+						allowed = ok and owned == true
+					end
+					if
+						not targetPlayer.Parent
+						or targetPlayer:GetAttribute("_KEmoteSync") ~= true
+						or targetPlayer:GetAttribute("_KEmoteId") ~= targetEmoteId
+					then
+						return
+					end
+					local targetStart = targetPlayer:GetAttribute("_KEmoteStart")
+					local targetSpeed = targetPlayer:GetAttribute("_KEmoteSpeed")
+					local playSpeed = if type(targetSpeed) == "number" then math.clamp(targetSpeed, 0.1, 2) else 1
+					if allowed and type(animId) == "number" and animId > 0 then
+						playEmote(animId, true, playSpeed, if type(targetStart) == "number" then targetStart else nil)
+					else
+						ensureBuilt()
+						if env.updatePreview and env.preview then
+							env.updatePreview(targetEmoteId)
+							env.preview.Visible = true
+						end
+					end
+				end)
+			end
+			env.joinSyncedEmote = joinSyncedEmote
+			if _K.client then
+				_K.client.joinSyncedEmote = joinSyncedEmote
+			else
+				task.defer(function()
+					while not _K.client do
+						task.wait()
+					end
+					_K.client.joinSyncedEmote = joinSyncedEmote
+				end)
+			end
+
 			return env
 		end,
 		env = function(_K)
+			local emoteOwnedCache: { [Player]: { [number]: boolean } } = {}
+			local emoteNegativeCache: { [Player]: { [number]: number } } = {}
+			local emoteCheckInFlight: { [Player]: { [number]: boolean } } = {}
+			local emoteSyncCooldown: { [Player]: number } = {}
+			local emoteSyncSeq: { [Player]: number } = {}
+			local EMOTE_SYNC_COOLDOWN = 0.2
+			local EMOTE_NEGATIVE_TTL = 10
+
+			local function clearSync(player: Player)
+				emoteSyncSeq[player] = (emoteSyncSeq[player] or 0) + 1
+				player:SetAttribute("_KEmoteSync", nil)
+				player:SetAttribute("_KEmoteId", nil)
+				player:SetAttribute("_KEmoteStart", nil)
+				player:SetAttribute("_KEmoteSpeed", nil)
+			end
+
+			local function canSyncEmote(player: Player, emoteAssetId: number): boolean
+				if hasEmoteAccess(_K, player.UserId, player) then
+					return true
+				end
+				if player:GetAttribute("_KDonationLevel") == nil and _K.VIP and _K.VIP.setDonationLevel then
+					_K.VIP.setDonationLevel(player)
+					if not player.Parent then
+						return false
+					end
+					if hasEmoteAccess(_K, player.UserId, player) then
+						return true
+					end
+				end
+				local playerCache = emoteOwnedCache[player]
+				if playerCache and playerCache[emoteAssetId] == true then
+					return true
+				end
+				local now = os.clock()
+				local negCache = emoteNegativeCache[player]
+				if negCache and negCache[emoteAssetId] and negCache[emoteAssetId] > now then
+					return false
+				end
+				local inFlight = emoteCheckInFlight[player]
+				if inFlight and inFlight[emoteAssetId] then
+					return false
+				end
+				if not inFlight then
+					inFlight = {}
+					emoteCheckInFlight[player] = inFlight
+				end
+				inFlight[emoteAssetId] = true
+				local ok, owned = _K.Util.Retry(function()
+					return _K.Service.Marketplace:PlayerOwnsAssetAsync(player, emoteAssetId)
+				end, 2)
+				if emoteCheckInFlight[player] then
+					emoteCheckInFlight[player][emoteAssetId] = nil
+				end
+				if not player.Parent then
+					return false
+				end
+				if ok and owned == true then
+					if not playerCache then
+						playerCache = {}
+						emoteOwnedCache[player] = playerCache
+					end
+					playerCache[emoteAssetId] = true
+					if emoteNegativeCache[player] then
+						emoteNegativeCache[player][emoteAssetId] = nil
+					end
+					return true
+				end
+				if not negCache then
+					negCache = {}
+					emoteNegativeCache[player] = negCache
+				end
+				negCache[emoteAssetId] = os.clock() + EMOTE_NEGATIVE_TTL
+				return false
+			end
+
+			local _ = _K.Remote.EmoteSync:Connect(function(player: Player, syncing: any, emoteAssetId: any, speed: any)
+				local seq = (emoteSyncSeq[player] or 0) + 1
+				emoteSyncSeq[player] = seq
+				if syncing ~= true then
+					clearSync(player)
+					return
+				end
+				local now = os.clock()
+				local last = emoteSyncCooldown[player]
+				if last and now - last < EMOTE_SYNC_COOLDOWN then
+					return
+				end
+				emoteSyncCooldown[player] = now
+				if _K.Data.settings.vip == false or _K.Data.settings.cosmeticDiscovery == false then
+					clearSync(player)
+					return
+				end
+				if
+					type(emoteAssetId) ~= "number"
+					or emoteAssetId ~= math.floor(emoteAssetId)
+					or emoteAssetId <= 0
+					or not (_K.Data.emoteItemFromId and _K.Data.emoteItemFromId[emoteAssetId])
+				then
+					return
+				end
+				if not canSyncEmote(player, emoteAssetId) then
+					if emoteSyncSeq[player] == seq and player.Parent then
+						clearSync(player)
+					end
+					return
+				end
+				if emoteSyncSeq[player] ~= seq or not player.Parent then
+					return
+				end
+				if _K.Data.settings.vip == false or _K.Data.settings.cosmeticDiscovery == false then
+					clearSync(player)
+					return
+				end
+				local clampedSpeed = if type(speed) == "number" and speed == speed then math.clamp(speed, 0.1, 2) else 1
+				local serverNow = workspace:GetServerTimeNow()
+				local wasSynced = player:GetAttribute("_KEmoteSync") == true
+				local prevId = player:GetAttribute("_KEmoteId")
+				local prevStart = player:GetAttribute("_KEmoteStart")
+				local prevSpeed = player:GetAttribute("_KEmoteSpeed")
+				local nextStart = serverNow
+				if wasSynced and prevId == emoteAssetId and type(prevStart) == "number" then
+					local oldSpeed = if type(prevSpeed) == "number" and prevSpeed > 0 then prevSpeed else 1
+					local phase = math.max(0, serverNow - prevStart) * oldSpeed
+					nextStart = serverNow - (phase / clampedSpeed)
+				end
+				player:SetAttribute("_KEmoteId", emoteAssetId)
+				player:SetAttribute("_KEmoteStart", nextStart)
+				player:SetAttribute("_KEmoteSpeed", clampedSpeed)
+				player:SetAttribute("_KEmoteSync", true)
+			end)
+
+			local function watchRespawn(player: Player)
+				local _ = player.CharacterAdded:Connect(function()
+					clearSync(player)
+				end)
+			end
+			for _, player in _K.Service.Players:GetPlayers() do
+				watchRespawn(player)
+			end
+			local _ = _K.Service.Players.PlayerAdded:Connect(watchRespawn)
+			local _ = _K.Service.Players.PlayerRemoving:Connect(function(player: Player)
+				emoteOwnedCache[player] = nil
+				emoteNegativeCache[player] = nil
+				emoteCheckInFlight[player] = nil
+				emoteSyncCooldown[player] = nil
+				emoteSyncSeq[player] = nil
+			end)
+
 			return {
 				remote = _K.Remote.Emote,
+				clearSync = clearSync,
 			}
 		end,
 		run = function(context, players, animation: number, loop: boolean?, speed: number?)
@@ -1113,7 +1541,13 @@ return {
 							local items = {
 								{ Type = Enum.MarketplaceProductType.AvatarAsset, Id = tostring(emoteId) },
 							}
-							_K.Service.Marketplace:PromptBulkPurchase(fromPlayer, items, {})
+							local _ = pcall(
+								_K.Service.Marketplace.PromptBulkPurchase,
+								_K.Service.Marketplace,
+								fromPlayer,
+								items,
+								{}
+							)
 						elseif _K.Data.settings.vip then
 							_K.Remote.VIPNotification:Fire(fromPlayer, true)
 						end
@@ -1122,6 +1556,9 @@ return {
 				end
 			end
 			for _, player in players do
+				if type(animation) ~= "number" and context.env.clearSync then
+					context.env.clearSync(player)
+				end
 				context.env.remote:Fire(player, animation, loop, speed)
 			end
 		end,
@@ -1155,6 +1592,98 @@ return {
 					PaddingBottom = UDim.new(),
 				})
 
+				local dancersFrame = UI.new "Frame" {
+					Name = "DancingInServer",
+					LayoutOrder = -1,
+					AutomaticSize = Enum.AutomaticSize.Y,
+					BackgroundTransparency = 1,
+					Size = UDim2.new(1, 0, 0, 0),
+					Visible = false,
+					UI.padding(UI.Theme.PaddingHalf),
+					UI.list { gap = 4 },
+				}
+
+				local function refreshDancers()
+					for _, child in dancersFrame:GetChildren() do
+						if not child:IsA("UIListLayout") and not child:IsA("UIPadding") then
+							child:Destroy()
+						end
+					end
+					local vipOn = _K.client
+						and _K.client.settings
+						and _K.client.settings.vip
+						and _K.client.settings.vip:peek()
+					local disc = _K.client and _K.client.settings and _K.client.settings.cosmeticDiscovery
+					if not vipOn or (disc and disc:peek() == false) then
+						dancersFrame.Visible = false
+						return
+					end
+					local dancers = _K.VIP.collectSyncedDancers(_K.Service.Players:GetPlayers(), _K.LocalPlayer)
+					for idx, entry in dancers do
+						local plr = entry.player
+						local eid = entry.emoteId
+						local eItem = _K.Data.emoteItemFromId and _K.Data.emoteItemFromId[eid]
+						local emoteName = if eItem then eItem.name else `Emote #{eid}`
+						UI.new "Button" {
+							Parent = dancersFrame,
+							LayoutOrder = idx,
+							Size = UDim2.new(1, 0, 0, 24),
+							Label = `<b>Join {_K.Util.String.escapeRichText(plr.DisplayName)}</b> — {_K.Util.String.escapeRichText(
+								emoteName
+							)}`,
+							LabelProperties = { RichText = true, TextSize = UI.Theme.FontSizeSmall },
+							Activated = function()
+								if EMOTE.joinSyncedEmote then
+									EMOTE.joinSyncedEmote(plr)
+								end
+							end,
+						}
+					end
+					dancersFrame.Visible = #dancers > 0
+				end
+
+				local dancersRefreshQueued = false
+				local function scheduleRefreshDancers()
+					if dancersRefreshQueued then
+						return
+					end
+					dancersRefreshQueued = true
+					task.defer(function()
+						dancersRefreshQueued = false
+						refreshDancers()
+					end)
+				end
+
+				local function watchDancer(plr: Player)
+					local _ = plr:GetAttributeChangedSignal("_KEmoteSync"):Connect(scheduleRefreshDancers)
+					local _ = plr:GetAttributeChangedSignal("_KEmoteId"):Connect(scheduleRefreshDancers)
+				end
+				for _, plr in _K.Service.Players:GetPlayers() do
+					watchDancer(plr)
+				end
+				local _ = _K.Service.Players.PlayerAdded:Connect(function(plr)
+					watchDancer(plr)
+					scheduleRefreshDancers()
+				end)
+				local _ = _K.Service.Players.PlayerRemoving:Connect(scheduleRefreshDancers)
+
+				local _ = UI.effect(function()
+					local settings = _K.client and _K.client.settings
+					if settings then
+						if settings.vip then
+							settings.vip()
+						end
+						if settings.cosmeticDiscovery then
+							settings.cosmeticDiscovery()
+						end
+					end
+					if _K.Flux and _K.Flux.untrack then
+						_K.Flux.untrack(refreshDancers)
+					else
+						scheduleRefreshDancers()
+					end
+				end):get()
+
 				local window = UI.new "Window" {
 					Parent = UI.LayerTopInset,
 					Name = "Emotes",
@@ -1163,7 +1692,9 @@ return {
 					Position = UDim2.new(0.5, -128, 0.5, -128),
 					Size = UDim2.new(0, 256, 0, 256),
 
-					scroller,
+					UI.list { gap = 0 },
+					dancersFrame,
+					UI.edit(scroller._instance)({ UI.flex("fill") }),
 				}
 				return scroller, window
 			end
@@ -1407,54 +1938,136 @@ return {
 				name = "Roles(s)",
 				description = "The roles(s) to test.",
 				optional = true,
+				allowEveryone = true,
+				useRealRank = true,
 			},
 		},
 
 		envClient = function(_K)
-			return {
+			local env
+			env = {
+				active = false,
 				originalCreatorId = nil,
 				originalMember = nil,
+				originalDonationLevel = nil,
+				spoofedDonationLevel = nil,
+				donationLevelConn = nil,
+				getRealAuth = function(userId: number): (boolean, number)
+					local creatorId = env.originalCreatorId or _K.Data.creatorId
+					if userId == creatorId then
+						return true, math.huge
+					end
+					local rank = 0
+					local member = if env.active then env.originalMember else _K.Data.members[tostring(userId)]
+					if member and member.roles then
+						for _, roleId in member.roles do
+							local resolved = _K.Auth.resolveRoleId(roleId, true)
+							local data = resolved and _K.Data.roles[resolved]
+							if data and data._rank > rank then
+								rank = data._rank
+							end
+						end
+					end
+					if _K.Data.settings.freeAdmin then
+						for _, roleId in _K.Data.settings.freeAdmin do
+							local resolved = _K.Auth.resolveRoleId(roleId, true)
+							local data = resolved and _K.Data.roles[resolved]
+							if data and data._rank > rank then
+								rank = data._rank
+							end
+						end
+					end
+					return false, rank
+				end,
 			}
+			return env
 		end,
 		runClient = function(context, roles)
+			local env = context.env
 			local key = tostring(context.from)
+			local player = context.fromPlayer or context._K.LocalPlayer
 			if context.undo then
-				if not context.env.originalMember then
+				if not env.active then
 					return
 				end
-				context._K.Data.members[key] = context.env.originalMember
-				if context.env.originalCreatorId then
-					context._K.creatorId = context.env.originalCreatorId
+				if env.donationLevelConn then
+					env.donationLevelConn:Disconnect()
+					env.donationLevelConn = nil
+				end
+				env.active = false
+				context._K.Data.members[key] = env.originalMember
+				if env.originalCreatorId then
+					context._K.creatorId = env.originalCreatorId
 					context._K.Data.creatorId = context._K.creatorId
 				end
-				context.env.originalMember = nil
-				context.env.originalCreatorId = nil
+				if player then
+					player:SetAttribute("_KDonationLevel", env.originalDonationLevel)
+				end
+				env.originalMember = nil
+				env.originalCreatorId = nil
+				env.originalDonationLevel = nil
+				env.spoofedDonationLevel = nil
 				context._K.Notify({
 					From = "_K",
 					Text = `View returned to original permissions.`,
 				})
 			else
-				if not context.env.originalMember then
-					context.env.originalMember = context._K.Data.members[key]
+				if not env.active then
+					env.active = true
+					env.originalMember = context._K.Data.members[key]
 					if context.from == context._K.creatorId then
-						context.env.originalCreatorId = context._K.creatorId
+						env.originalCreatorId = context._K.creatorId
 						context._K.creatorId = 0
 						context._K.Data.creatorId = 0
 					end
+					env.originalDonationLevel = if player then player:GetAttribute("_KDonationLevel") else nil
+					if player then
+						local ignoringDonationChange = false
+						env.donationLevelConn = player:GetAttributeChangedSignal("_KDonationLevel"):Connect(function()
+							if not env.active or ignoringDonationChange then
+								return
+							end
+							local current = player:GetAttribute("_KDonationLevel")
+							if current ~= env.spoofedDonationLevel then
+								env.originalDonationLevel = current
+								if env.spoofedDonationLevel ~= nil then
+									ignoringDonationChange = true
+									player:SetAttribute("_KDonationLevel", env.spoofedDonationLevel)
+									ignoringDonationChange = false
+								end
+							end
+						end)
+					end
 				end
+
+				local filteredRoles = {}
+				local seen = {}
+				if roles then
+					for _, role in roles do
+						if role ~= "everyone" and not seen[role] then
+							seen[role] = true
+							table.insert(filteredRoles, role)
+						end
+					end
+				end
+
 				context._K.Data.members[key] = {
 					name = if context.fromPlayer then context.fromPlayer.Name else tostring(context.from),
-					roles = roles or {},
+					roles = filteredRoles,
 					persist = {},
 				}
 
+				local spoofedLevel = if table.find(filteredRoles, "vip") then 4 else 0
+				env.spoofedDonationLevel = spoofedLevel
+				if player then
+					player:SetAttribute("_KDonationLevel", spoofedLevel)
+				end
+
 				local roleStrings = {}
-				if roles then
-					for _, role in roles do
-						local roleData = context._K.Data.roles[role]
-						if roleData then
-							table.insert(roleStrings, `<font color="{roleData.color}">{roleData.name}</font>`)
-						end
+				for _, role in filteredRoles do
+					local roleData = context._K.Data.roles[role]
+					if roleData then
+						table.insert(roleStrings, `<font color="{roleData.color}">{roleData.name}</font>`)
 					end
 				end
 				local everyoneRole = context._K.Data.roles.everyone
@@ -1468,7 +2081,11 @@ return {
 				})
 			end
 			context._K.client.members(context._K.Data.members, true)
-			context._K.client.updateInterfaceAuth()
+			if context._K.client.updateInterfaceAuthImmediate then
+				context._K.client.updateInterfaceAuthImmediate()
+			else
+				context._K.client.updateInterfaceAuth()
+			end
 		end,
 	},
 

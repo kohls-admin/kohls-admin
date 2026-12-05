@@ -9,7 +9,7 @@ return {
 		description = "It's time to party! 🎉",
 		-- the server only marks disco active on Lighting (a replicated attribute), each client tweens its own Lighting
 		-- one hue per STEP seconds (luminance changes at <= 1 Hz) and skips it while the player opts out with the
-		-- KAH_NoFx attribute or GuiService.ReducedMotionEnabled, restoring its lighting when either turns on mid-effect
+		-- _KA_NoFX attribute or GuiService.ReducedMotionEnabled, restoring its lighting when either turns on mid-effect
 		env = function(_K)
 			local env = { id = false }
 			function env.cleanup()
@@ -29,7 +29,9 @@ return {
 
 			function env.optedOut()
 				return GuiService.ReducedMotionEnabled == true
-					or if LocalPlayer:GetAttribute("KAH_NoFx") then true else false
+					or if LocalPlayer:GetAttribute("_KA_NoFX") or LocalPlayer:GetAttribute("KAH_NoFx")
+						then true
+						else false
 			end
 
 			function env.stop()
@@ -68,6 +70,7 @@ return {
 			end
 
 			Lighting:GetAttributeChangedSignal("_KDisco"):Connect(env.update)
+			LocalPlayer:GetAttributeChangedSignal("_KA_NoFX"):Connect(env.update)
 			LocalPlayer:GetAttributeChangedSignal("KAH_NoFx"):Connect(env.update)
 			GuiService:GetPropertyChangedSignal("ReducedMotionEnabled"):Connect(env.update)
 			task.defer(env.update)

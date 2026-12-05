@@ -38,6 +38,16 @@ function Process.addCommandFilter(filter: (command: any) -> (boolean, string?)):
 	end
 end
 
+function Process.isActiveViewAs(_K: any, from: number, commandDefinition: any): boolean
+	return _K.IsClient
+		and _K.LocalPlayer ~= nil
+		and from == _K.LocalPlayer.UserId
+		and commandDefinition ~= nil
+		and commandDefinition.name == "viewas"
+		and commandDefinition.env ~= nil
+		and commandDefinition.env.active == true
+end
+
 --- Parses a string into a raw command format.
 function Process.rawParse(message: string, prefixes: string | { string }, delimiter: string): ({ any }?, string?)
 	if delimiter == "%s" then
@@ -220,6 +230,68 @@ function Process.countCommand(_K: any, from: number, amount: number?)
 	end
 end
 
+function Process.promptCommandUnlock(_K: any, commandDefinition: any): boolean
+	if not (_K.IsClient and commandDefinition) then
+		return false
+	end
+	local roles = if _K.Data and _K.Data.roles then _K.Data.roles else Data.roles
+	local sortedRoles = {}
+	for role, roleData in roles do
+		if Auth.roleCanUseCommand(role, commandDefinition) then
+			table.insert(sortedRoles, { key = role, data = roleData })
+		end
+	end
+	table.sort(sortedRoles, function(a, b)
+		local aRank = a.data._rank or math.huge
+		local bRank = b.data._rank or math.huge
+		if aRank == bRank then
+			return a.key < b.key
+		end
+		return aRank < bRank
+	end)
+	for _, entry in sortedRoles do
+		local role = entry.key
+		local roleData = entry.data
+		if role == "vip" and _K.Data.settings.vip and _K.PromptPurchaseVIP then
+			_K.PromptPurchaseVIP()
+			return true
+		end
+		if roleData.gamepasses and roleData.gamepasses[1] then
+			local gamepassId = tonumber(roleData.gamepasses[1])
+			if gamepassId then
+				_K.Service.Marketplace:PromptGamePassPurchase(_K.LocalPlayer, gamepassId)
+				return true
+			end
+		end
+		if roleData.assets and roleData.assets[1] then
+			local assets = roleData.assets
+			task.spawn(function()
+				for _, rawAssetId in assets do
+					local assetId = tonumber(rawAssetId)
+					if assetId then
+						local okOwns, owns = pcall(
+							_K.Service.Marketplace.PlayerOwnsAssetAsync,
+							_K.Service.Marketplace,
+							_K.LocalPlayer,
+							assetId
+						)
+						if not (okOwns and owns == true) then
+							_K.Service.Marketplace:PromptPurchase(_K.LocalPlayer, assetId)
+							break
+						end
+					end
+				end
+			end)
+			return true
+		end
+		if roleData.subscriptions and roleData.subscriptions[1] then
+			_K.Service.Marketplace:PromptSubscriptionPurchase(_K.LocalPlayer, tostring(roleData.subscriptions[1]))
+			return true
+		end
+	end
+	return false
+end
+
 function Process.prepareCommands(_K: any, from: number, rawText: string, global: boolean?, noPrompt: boolean?)
 	if not utf8.len(rawText) then
 		return false, "Invalid utf8 string"
@@ -272,63 +344,9 @@ function Process.prepareCommands(_K: any, from: number, rawText: string, global:
 				matchedPrefix
 		end
 
-		if not Auth.hasCommand(from, commandDefinition) then
+		if not Auth.hasCommand(from, commandDefinition) and not Process.isActiveViewAs(_K, from, commandDefinition) then
 			if _K.IsClient and not noPrompt then
-				local roles = if _K.Data and _K.Data.roles then _K.Data.roles else Data.roles
-				local sortedRoles = {}
-				for role, roleData in roles do
-					if Auth.roleCanUseCommand(role, commandDefinition) then
-						table.insert(sortedRoles, { key = role, data = roleData })
-					end
-				end
-				table.sort(sortedRoles, function(a, b)
-					local aRank = a.data._rank or math.huge
-					local bRank = b.data._rank or math.huge
-					if aRank == bRank then
-						return a.key < b.key
-					end
-					return aRank < bRank
-				end)
-				for _, entry in sortedRoles do
-					local role = entry.key
-					local roleData = entry.data
-					if role == "vip" and _K.Data.settings.vip then
-						_K.PromptPurchaseVIP()
-						break
-					elseif roleData.gamepasses and roleData.gamepasses[1] then
-						_K.Service.Marketplace:PromptGamePassPurchase(
-							_K.LocalPlayer,
-							tonumber(roleData.gamepasses[1]) :: number
-						)
-						break
-					elseif roleData.assets and roleData.assets[1] then
-						local assets = roleData.assets
-						task.spawn(function()
-							for _, rawAssetId in assets do
-								local assetId = tonumber(rawAssetId)
-								if assetId then
-									local okOwns, owns = pcall(
-										_K.Service.Marketplace.PlayerOwnsAssetAsync,
-										_K.Service.Marketplace,
-										_K.LocalPlayer,
-										assetId
-									)
-									if not (okOwns and owns == true) then
-										_K.Service.Marketplace:PromptPurchase(_K.LocalPlayer, assetId)
-										break
-									end
-								end
-							end
-						end)
-						break
-					elseif roleData.subscriptions and roleData.subscriptions[1] then
-						_K.Service.Marketplace:PromptSubscriptionPurchase(
-							_K.LocalPlayer,
-							tostring(roleData.subscriptions[1])
-						)
-						break
-					end
-				end
+				Process.promptCommandUnlock(_K, commandDefinition)
 			end
 			if _K.IsClient then
 				-- RestrictedToRole is filled in once the client's roles load
@@ -368,7 +386,8 @@ function Process.runCommands(
 	rawText: string,
 	noLog: boolean?,
 	global: boolean?,
-	clientOnly: boolean?
+	clientOnly: boolean?,
+	displayBubble: boolean?
 ): boolean
 	from = from or _K.creatorId
 
@@ -487,7 +506,12 @@ function Process.runCommands(
 			table.insert(commandStrings, string.sub(rawText, command.array[1][1] :: number, last[1] + #last[2] - 1))
 		end
 		if runOnServer then
-			_K.Remote.Command:Fire(`{sendPrefix}{table.concat(commandStrings, " " .. sendPrefix)}`)
+			local serverText = `{sendPrefix}{table.concat(commandStrings, " " .. sendPrefix)}`
+			if displayBubble then
+				_K.Remote.Command:Fire(serverText, true)
+			else
+				_K.Remote.Command:Fire(serverText)
+			end
 		end
 	end
 

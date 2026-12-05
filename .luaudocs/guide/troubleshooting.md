@@ -60,10 +60,11 @@ Admins receive a notification on join:
 ## VIP or GamePass Purchases Failing in Game
 
 ### Symptom
-Clicking a VIP command prompt or purchasing an item in the **Market** tab fails with a third-party sales error, or custom `gamepassRoles` are not granted.
+A custom `gamepassRoles` / `assetRoles` purchase or the in-game **Get Kohl's Admin** model prompt fails with a third-party sales error, or custom `gamepassRoles` are not granted.
 
 ### Cause & Solutions
-- **For Global VIP & UGC Perks**: Open `File > Game Settings > Security` and enable **Allow Third Party Sales** (or set `vip = false` and `addToCharts = false` in `Config > Settings` if you wish to disable global VIP features).
+- **For Global VIP & Market UGC**: These use `MarketplaceService:PromptBulkPurchase` and work automatically without enabling **Allow Third Party Sales** (you still earn up to 40% creator affiliate commission while `vip = true`). If you want to disable global VIP features, set `vip = false` and `addToCharts = false` in `Config > Settings`.
+- **For Third-Party Models or Custom Third-Party `assetRoles` / `gamepassRoles`**: Open `File > Game Settings > Security` and enable **Allow Third Party Sales** if you want players to buy items created outside your experience/group via `PromptPurchase` (such as the free Kohl's Admin Creator Store model).
 - **For Custom `gamepassRoles`**: Verify that you used the **GamePassId** (from `roblox.com/game-pass/<ID>/...` or Creator Hub > Monetization > Passes) and **not** a Developer Product ID or Decal ID, and that the role `_key` string in `gamepassRoles` matches a valid role in `Settings.roles`.
 
 ---

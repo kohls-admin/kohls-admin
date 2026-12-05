@@ -1407,7 +1407,19 @@ return function(_K)
 		end)
 
 		-- replicate and enable client after all core and command remotes are registered
-		require(Package.Shared.VIP.UGC.AlphaWings).detachServerAssets(Server)
+		-- Move AlphaWings server-only assets out of ReplicatedStorage before replication
+		local alphaWingsFolder = Package.Shared.VIP.UGC:FindFirstChild("AlphaWings")
+		if alphaWingsFolder then
+			local serverWings = Instance.new("Folder")
+			serverWings.Name = "AlphaWingsAssets"
+			for _, childName in { "Bones", "WingAnimation" } do
+				local child = alphaWingsFolder:FindFirstChild(childName)
+				if child then
+					child.Parent = serverWings
+				end
+			end
+			serverWings.Parent = Server
+		end
 		Package.Name = "Kohl's Admin Source"
 		Package.Parent = _K.Service.ReplicatedStorage
 		Client.Enabled = true

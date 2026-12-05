@@ -1,0 +1,22 @@
+{
+  "ClassName": "SurfaceAppearance",
+  "Properties": {
+    "ColorMap": "rbxassetid://123901350785616",
+    "NormalMap": "",
+    "AlphaMode": "Overlay",
+    "Color": [
+      0,
+      0,
+      0
+    ],
+    "EmissiveStrength": 0,
+    "MetalnessMap": "rbxassetid://116860516523886",
+    "ResampleMode": "Default",
+    "EmissiveTint": [
+      1,
+      1,
+      1
+    ],
+    "RoughnessMap": "rbxassetid://123901350785616"
+  }
+}

@@ -54,6 +54,34 @@ local function applyClothing(context: any, players: { Player }, className: strin
 	end
 end
 
+local function promptDonationClient(context: any, minLevel: number)
+	local level = context.fromPlayer and context.fromPlayer:GetAttribute("_KDonationLevel")
+	if type(level) == "number" and level < minLevel and context._K.Data.settings.vip then
+		context._K.PromptPurchaseVIP()
+	end
+end
+
+local function requireDonationLevel(context: any, minLevel: number): boolean
+	local fromPlayer = context.fromPlayer
+	if not fromPlayer then
+		return false
+	end
+	local level = fromPlayer:GetAttribute("_KDonationLevel")
+	if type(level) ~= "number" then
+		level = context._K.VIP.setDonationLevel(fromPlayer)
+		if not fromPlayer.Parent then
+			return false
+		end
+	end
+	if (level or 0) < minLevel then
+		if context._K.Data.settings.vip then
+			context._K.Remote.VIPNotification:Fire(fromPlayer, true)
+		end
+		return false
+	end
+	return true
+end
+
 return {
 	{
 		name = "normal",
@@ -1778,17 +1806,10 @@ return {
 		},
 
 		runClient = function(context)
-			if
-				context.fromPlayer
-				and (context.fromPlayer:GetAttribute("_KDonationLevel") or 0) < 3
-				and context._K.Data.settings.vip
-			then
-				context._K.PromptPurchaseVIP()
-				return
-			end
+			promptDonationClient(context, 3)
 		end,
 		run = function(context, wingsColor: Color3?)
-			if not context.fromPlayer or (context.fromPlayer:GetAttribute("_KDonationLevel") or 0) < 3 then
+			if not requireDonationLevel(context, 3) then
 				return
 			end
 			if not context.fromPlayer.Character then
@@ -1799,10 +1820,15 @@ return {
 				return "You don't have VIP wings equipped!"
 			end
 			wingsColor = wingsColor or wings:GetAttribute("_KWingsColor") or Color3.new(1, 1, 1)
+			wings:RemoveTag("_KAlphaWingsRainbow")
 			task.defer(function()
-				local wingsPart = wings:FindFirstChild("Wings")
-				if wingsPart and wingsPart:IsA("BasePart") then
-					wingsPart.Color = wingsColor
+				if context._K.VIP.AlphaWings and context._K.VIP.AlphaWings.paint then
+					context._K.VIP.AlphaWings.paint(wings, wingsColor)
+				else
+					local wingsPart = wings:FindFirstChild("Wings")
+					if wingsPart and wingsPart:IsA("BasePart") then
+						wingsPart.Color = wingsColor
+					end
 				end
 			end)
 			return
@@ -1813,17 +1839,10 @@ return {
 		aliases = { "wingsrainbow" },
 		description = "Toggles the VIP wings rainbow.",
 		runClient = function(context)
-			if
-				context.fromPlayer
-				and (context.fromPlayer:GetAttribute("_KDonationLevel") or 0) < 3
-				and context._K.Data.settings.vip
-			then
-				context._K.PromptPurchaseVIP()
-				return
-			end
+			promptDonationClient(context, 3)
 		end,
 		run = function(context)
-			if not context.fromPlayer or (context.fromPlayer:GetAttribute("_KDonationLevel") or 0) < 3 then
+			if not requireDonationLevel(context, 3) then
 				return
 			end
 			if not context.fromPlayer.Character then
@@ -1836,7 +1855,15 @@ return {
 			if wings:HasTag("_KAlphaWingsRainbow") then
 				wings:RemoveTag("_KAlphaWingsRainbow")
 				task.defer(function()
-					wings.Wings.Color = wings:GetAttribute("_KWingsColor") or Color3.new(1, 1, 1)
+					local color = wings:GetAttribute("_KWingsColor") or Color3.new(1, 1, 1)
+					if context._K.VIP.AlphaWings and context._K.VIP.AlphaWings.paint then
+						context._K.VIP.AlphaWings.paint(wings, color)
+					else
+						local wingsPart = wings:FindFirstChild("Wings")
+						if wingsPart and wingsPart:IsA("BasePart") then
+							wingsPart.Color = color
+						end
+					end
 				end)
 			else
 				wings:AddTag("_KAlphaWingsRainbow")
@@ -1863,17 +1890,10 @@ return {
 		},
 
 		runClient = function(context)
-			if
-				context.fromPlayer
-				and (context.fromPlayer:GetAttribute("_KDonationLevel") or 0) < 2
-				and context._K.Data.settings.vip
-			then
-				context._K.PromptPurchaseVIP()
-				return
-			end
+			promptDonationClient(context, 2)
 		end,
 		run = function(context, crownColor: Color3?, fireColor: Color3?)
-			if not context.fromPlayer or (context.fromPlayer:GetAttribute("_KDonationLevel") or 0) < 2 then
+			if not requireDonationLevel(context, 2) then
 				return
 			end
 			if not context.fromPlayer.Character then
@@ -1906,17 +1926,10 @@ return {
 		aliases = { "crownrainbow" },
 		description = "Toggles the VIP crown rainbow.",
 		runClient = function(context)
-			if
-				context.fromPlayer
-				and (context.fromPlayer:GetAttribute("_KDonationLevel") or 0) < 3
-				and context._K.Data.settings.vip
-			then
-				context._K.PromptPurchaseVIP()
-				return
-			end
+			promptDonationClient(context, 3)
 		end,
 		run = function(context)
-			if not context.fromPlayer or (context.fromPlayer:GetAttribute("_KDonationLevel") or 0) < 3 then
+			if not requireDonationLevel(context, 3) then
 				return
 			end
 			if not context.fromPlayer.Character then

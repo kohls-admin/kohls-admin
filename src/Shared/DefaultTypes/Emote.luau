@@ -96,7 +96,6 @@ local function getAnimationIdFromEmoteId(emoteId: number, skipBroadcast: boolean
 end
 
 local emoteType = {
-	filterLog = true,
 	transform = function(v)
 		return tonumber(v) or v
 	end,
@@ -276,13 +275,13 @@ return function(context)
 				end
 			end
 
-			if
-				_K
-				and _K.Registry.commands.emotes
-				and _K.Registry.commands.emotes.env
-				and _K.Registry.commands.emotes.env.scroller
-			then
-				_K.Registry.commands.emotes.env.scroller:refreshList()
+			local emotesEnv = _K and _K.Registry.commands.emotes and _K.Registry.commands.emotes.env
+			local scroller = if type(emotesEnv) == "table" then rawget(emotesEnv, "scroller") else nil
+			if scroller then
+				scroller:refreshList()
+			end
+			if _K and _K.client and _K.client.onEmotesUpdated then
+				_K.client.onEmotesUpdated()
 			end
 		end)
 		Remote:Fire()

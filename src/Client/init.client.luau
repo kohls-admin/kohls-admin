@@ -462,8 +462,11 @@ _K.Remote.Init:Once(function(bans, logs, members, roles, reservedServers, server
 
 	do
 		local vipNotificationVisible = false
-		local shownPreSale = false
-		local shownSale = false
+		local shownOnFirstOpen = false
+		local shownSaleToast = false
+		local joinScheduled = false
+		local lastNotificationTime = -math.huge
+		local NOTIFICATION_COOLDOWN = 300
 
 		local function vipNotificationClosed()
 			vipNotificationVisible = false
@@ -474,32 +477,35 @@ _K.Remote.Init:Once(function(bans, logs, members, roles, reservedServers, server
 			vipNotificationVisible = false
 		end
 
-		_K.client.VIPNotification = function()
+		_K.client.VIPNotification = function(forceSale: boolean?)
+			local donationLevel = _K.LocalPlayer:GetAttribute("_KDonationLevel")
 			if
-				vipNotificationVisible
+				type(donationLevel) ~= "number"
+				or donationLevel >= 3
+				or vipNotificationVisible
 				or _K.VIP.popup.Visible
 				or not _K.Data.settings.vip
 				or not _K.Data.settings.chatCommandsNotification
-				or (_K.LocalPlayer:GetAttribute("_KDonationLevel") or 0) > 2
 			then
 				return
 			end
 
 			local initialJoin = _K.LocalPlayer:GetAttribute("_KInitialJoin")
-			local onSale = initialJoin ~= nil and (workspace:GetServerTimeNow() - initialJoin >= 10 * 60)
+			local onSale = initialJoin ~= nil and (workspace:GetServerTimeNow() - initialJoin >= _K.VIP.SALE_DELAY)
+			local now = os.clock()
 
-			if onSale then
-				if shownSale then
+			if forceSale and onSale then
+				if shownSaleToast then
 					return
 				end
-				shownSale = true
+				shownSaleToast = true
 			else
-				if shownPreSale then
+				if now - lastNotificationTime < NOTIFICATION_COOLDOWN then
 					return
 				end
-				shownPreSale = true
 			end
 
+			lastNotificationTime = now
 			vipNotificationVisible = true
 
 			local prefix = _K.Util.String.escapeRichText(_K.getCommandPrefix())
@@ -518,6 +524,50 @@ _K.Remote.Init:Once(function(bans, logs, members, roles, reservedServers, server
 			})
 		end
 
+		local function showPopupOnFirstOpen()
+			local donationLevel = _K.LocalPlayer:GetAttribute("_KDonationLevel")
+			if
+				type(donationLevel) ~= "number"
+				or donationLevel >= 3
+				or shownOnFirstOpen
+				or _K.VIP.popup.Visible
+				or not _K.Data.settings.vip
+			then
+				return
+			end
+			shownOnFirstOpen = true
+			_K.VIP.popup.Visible = true
+		end
+
+		local function onDonationLevelReady()
+			local donationLevel = _K.LocalPlayer:GetAttribute("_KDonationLevel")
+			if type(donationLevel) ~= "number" or donationLevel >= 3 then
+				return
+			end
+			if
+				not shownOnFirstOpen
+				and (_K.client.dashboard.Commands._instance.Visible or _K.client.dashboard.Window._instance.Visible)
+			then
+				showPopupOnFirstOpen()
+			end
+			if joinScheduled then
+				return
+			end
+			joinScheduled = true
+			local initialJoin = _K.LocalPlayer:GetAttribute("_KInitialJoin")
+			local elapsed = if type(initialJoin) == "number" then workspace:GetServerTimeNow() - initialJoin else 0
+			local delaySeconds = math.max(0, 8 - elapsed)
+			task.delay(delaySeconds, function()
+				local nowInitial = _K.LocalPlayer:GetAttribute("_KInitialJoin")
+				local onSale = type(nowInitial) == "number"
+					and (workspace:GetServerTimeNow() - nowInitial >= _K.VIP.SALE_DELAY)
+				_K.client.VIPNotification(onSale)
+			end)
+		end
+
+		local _ = _K.LocalPlayer:GetAttributeChangedSignal("_KDonationLevel"):Connect(onDonationLevelReady)
+		onDonationLevelReady()
+
 		local _ = _K.Remote.VIPNotification:Connect(function(forcePopup: boolean?)
 			if forcePopup then
 				if _K.Data.settings.vip and _K.PromptPurchaseVIP then
@@ -527,8 +577,19 @@ _K.Remote.Init:Once(function(bans, logs, members, roles, reservedServers, server
 			end
 			_K.client.VIPNotification()
 		end)
-		_K.client.dashboard.Commands._instance:GetPropertyChangedSignal("Visible"):Once(_K.client.VIPNotification)
-		_K.client.dashboard.Window._instance:GetPropertyChangedSignal("Visible"):Once(_K.client.VIPNotification)
+		local _ = _K.Hook.postCommand:Connect(function()
+			_K.client.VIPNotification()
+		end)
+		local _ = _K.client.dashboard.Commands._instance:GetPropertyChangedSignal("Visible"):Connect(function()
+			if _K.client.dashboard.Commands._instance.Visible then
+				showPopupOnFirstOpen()
+			end
+		end)
+		local _ = _K.client.dashboard.Window._instance:GetPropertyChangedSignal("Visible"):Connect(function()
+			if _K.client.dashboard.Window._instance.Visible then
+				showPopupOnFirstOpen()
+			end
+		end)
 
 		_K.VIP.popup.Parent = UI.LayerTopInset
 	end

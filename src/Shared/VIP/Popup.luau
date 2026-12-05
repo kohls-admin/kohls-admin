@@ -1,16 +1,19 @@
 local MarketplaceService = game:GetService("MarketplaceService")
+local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 
 local Util = require(script.Parent.Parent.Util)
+local Purchasables = require(script.Parent:WaitForChild("Purchasables"))
+local Common = require(script.Parent:WaitForChild("UGC"):WaitForChild("Common"))
 
-local LocalPlayer = game.Players.LocalPlayer
+local LocalPlayer = Players.LocalPlayer
 
 if RunService:IsServer() then
 	return false
 end
 
-local ORIGINAL_PRODUCT_ID = 110019084552349
-local SALE_PRODUCT_ID = 115444443724463
+local ORIGINAL_PRODUCT_ID = Purchasables.chatCommands[2]
+local SALE_PRODUCT_ID = Purchasables.chatCommands[1]
 local SALE_PERIOD = 10 * 60
 
 local vip = Instance.new("Frame")
@@ -25,8 +28,6 @@ vip.ZIndex = 9e8
 local built = false
 local onSale = false
 local productId: number = ORIGINAL_PRODUCT_ID
-local initialJoinTime: number? = nil
-local countdownRunning = false
 
 local refs: {
 	favorite: ImageButton,
@@ -75,31 +76,12 @@ local function updateSaleDisplay()
 	r.originalPrice.Visible = onSale
 	r.title.Visible = true
 	r.price.Text = if onSale then "479" else "799"
-	if onSale or not initialJoinTime then
+	if onSale then
 		r.title.Text = `<font color="#0f0" transparency="0">40% OFF</font>`
 	else
-		local duration = math.max(0, SALE_PERIOD - (workspace:GetServerTimeNow() - initialJoinTime))
-		r.title.Text = `<font color="#0f0" transparency="0">40% OFF</font> in {Util.Time.clock(duration)}`
+		r.title.Text = `<b>VIP CHAT COMMANDS</b>`
 	end
 	task.spawn(updateLabelPrice, r.price, productId)
-end
-
-local function startCountdownLoop()
-	if countdownRunning or not vip.Visible or onSale or not initialJoinTime or not refs then
-		return
-	end
-	countdownRunning = true
-	task.spawn(function()
-		while vip.Visible and not onSale and initialJoinTime and refs do
-			local duration = math.max(0, SALE_PERIOD - (workspace:GetServerTimeNow() - initialJoinTime))
-			refs.title.Text = `<font color="#0f0" transparency="0">40% OFF</font> in {Util.Time.clock(duration)}`
-			if duration <= 0 then
-				break
-			end
-			task.wait(0.5)
-		end
-		countdownRunning = false
-	end)
 end
 
 local function ensureBuilt()
@@ -220,7 +202,7 @@ local function ensureBuilt()
 
 	local previewLabel = Instance.new("TextLabel")
 	previewLabel.Name = "Preview"
-	previewLabel.AutomaticSize = Enum.AutomaticSize.XY
+	previewLabel.AutomaticSize = Enum.AutomaticSize.Y
 	previewLabel.BackgroundTransparency = 1
 	previewLabel.FontFace = Font.new("rbxassetid://12187365364", Enum.FontWeight.Medium, Enum.FontStyle.Normal)
 	previewLabel.LayoutOrder = 2
@@ -235,7 +217,7 @@ local function ensureBuilt()
 	local function updatePreviewPrefix(rawPrefix: string?)
 		local p = Util.String.escapeRichText(rawPrefix or ";")
 		previewLabel.Text =
-			`<font transparency='0.25'>Includes <b>{p}headless</b>, <b>{p}korblox</b>, <b>{p}fire</b>, <b>{p}cape</b>, <b>{p}goldify</b> &amp; more!</font>`
+			`<font transparency='0.25'>Includes <b>{p}headless</b>, <b>{p}korblox</b>, <b>{p}fire</b>, <b>{p}cape</b>, animated accessories &amp; more!</font>`
 	end
 	updatePreviewPrefix(";")
 
@@ -607,18 +589,14 @@ end
 local function activateSale()
 	setSalePrice(true)
 	if shared._K_INTERFACE and shared._K_INTERFACE.client and shared._K_INTERFACE.client.VIPNotification then
-		shared._K_INTERFACE.client.VIPNotification()
+		shared._K_INTERFACE.client.VIPNotification(true)
 	end
 end
 
 local function startSaleSchedule(initialJoin: number)
-	initialJoinTime = initialJoin
 	local elapsed = workspace:GetServerTimeNow() - initialJoin
 	if elapsed < SALE_PERIOD then
 		setSalePrice(false)
-		if vip.Visible then
-			startCountdownLoop()
-		end
 		task.delay(math.max(0, SALE_PERIOD - elapsed), activateSale)
 	else
 		activateSale()
@@ -655,37 +633,46 @@ vip:GetPropertyChangedSignal("Visible"):Connect(function()
 	if refs and shared._K_INTERFACE and shared._K_INTERFACE.getCommandPrefix then
 		refs.updatePreviewPrefix(shared._K_INTERFACE.getCommandPrefix())
 	end
-	startCountdownLoop()
 end)
 
 local _ = MarketplaceService.PromptBulkPurchaseFinished:Connect(function(player, status, results)
-	if player ~= LocalPlayer or type(results) ~= "table" or type(results.Items) ~= "table" or not results.Items[1] then
+	if
+		player ~= LocalPlayer
+		or status ~= Enum.MarketplaceBulkPurchasePromptStatus.Completed
+		or type(results) ~= "table"
+		or type(results.Items) ~= "table"
+		or not results.Items[1]
+	then
 		return
 	end
 	local _K = shared._K_INTERFACE
+	local unlockedVIP = false
 	for _, item in results.Items do
-		local id = type(item) == "table" and tonumber(item.Id or item.id)
-		if
-			id
-			and _K
-			and (id == ORIGINAL_PRODUCT_ID or id == SALE_PRODUCT_ID or (_K.VIP and _K.VIP.allowedBulkPurchaseIds[id]))
-		then
-			_K.Remote.VIPCheck:Fire(id)
+		if type(item) ~= "table" or not Common.isBulkItemPurchased(item) then
+			continue
+		end
+		local id = tonumber(item.Id or item.id)
+		if id and _K then
+			local itemType = item.Type or item.type
+			local isBundle = itemType == Enum.MarketplaceProductType.AvatarBundle
+			_K.Remote.VIPCheck:Fire(id, isBundle)
+			if not isBundle and table.find(Purchasables.chatCommands, id) then
+				unlockedVIP = true
+			end
 		end
 	end
-	local itemId = tonumber(results.Items[1].Id or results.Items[1].id)
-	if itemId ~= ORIGINAL_PRODUCT_ID and itemId ~= SALE_PRODUCT_ID then
+	if not unlockedVIP then
 		return
 	end
-	if status == Enum.MarketplaceBulkPurchasePromptStatus.Completed then
-		local function noop() end
+	local function noop() end
+	if _K and _K.client then
 		_K.client.VIPNotification = noop
-		vip.Visible = false
-		task.wait(4)
-		local _ = pcall(function()
-			_K.Service.AvatarEditor:PromptSetFavorite(17873329124, 1, true)
-		end)
 	end
+	vip.Visible = false
+	task.wait(4)
+	local _ = pcall(function()
+		_K.Service.AvatarEditor:PromptSetFavorite(17873329124, 1, true)
+	end)
 end)
 
 -- automatic scaling for small screens

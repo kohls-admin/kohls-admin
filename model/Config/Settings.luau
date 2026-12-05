@@ -100,6 +100,8 @@ return {
 
 	addToCharts = true, -- Add this game to the Kohl's Admin Charts  (⚠️ Requires "Allow HTTP Requests" in File > Game Settings > Security)  https://roblox.com/games/17873329124/Kohls-Admin-Charts
 	vip = true, --         Enable VIP features                       (⚠️ Required if addToCharts is true)
+	marketAnnouncements = true, -- Tell players once when a new Kohl item reaches the Market tab (needs vip)
+	cosmeticDiscovery = true, -- Let players discover and join synced emotes (needs vip)
 
 	chatCommands = true, --            Enable commands via chat
 	commandRequests = true, --         Request commands on same/higher rank

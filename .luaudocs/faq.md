@@ -124,11 +124,17 @@ const MODEL = "https://create.roblox.com/store/asset/172732271/Kohls-Admin";
 					<summary>How do I disable global VIP commands or earn commission from them?</summary>
 					<div class="faq-body">
 						<p>
-							Keep <code>vip = true</code> in <code>Settings</code> and enable
-							<strong>Allow Third Party Sales</strong> in your Roblox Game
-							Settings. Your game earns up to <strong>40% commission</strong>
-							on every global VIP item, donation pass, or UGC accessory bought
-							in-game.
+							Keep <code>vip = true</code> in <code>Settings</code>. Your game
+							automatically earns up to <strong>40% commission</strong> on every
+							global VIP item, donation item, emote, or UGC accessory bought
+							in-game — Roblox allows bulk UGC purchases without enabling
+							<strong>Allow Third Party Sales</strong>.
+						</p>
+						<p>
+							The Market tab also lists the Kohl group's avatar items, searched
+							live, so new uploads appear without an update. When a new item
+							arrives, players see one notification per visit; set
+							<code>marketAnnouncements = false</code> to turn that off.
 						</p>
 						<p>
 							To disable global VIP perks and commands instead, set

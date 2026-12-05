@@ -223,6 +223,9 @@ return function(context)
 		end
 
 		local function syncTools(player: Player, clearIfUnauthorized: boolean?)
+			if not _K.Data.roles then
+				return
+			end
 			if _K.Auth.hasCommand(player.UserId, "tools") then
 				_K.Remote.Tools:Fire(player, getToolData(player))
 			elseif clearIfUnauthorized then

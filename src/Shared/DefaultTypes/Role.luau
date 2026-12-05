@@ -5,12 +5,34 @@ return function(context)
 		return _K.Data.roles[a[1]]._rank > _K.Data.roles[b[1]]._rank
 	end
 
+	local function getEffectiveAuth(from: number, definition: any?): (boolean, number)
+		if
+			_K.IsClient
+			and definition
+			and definition.useRealRank
+			and _K.LocalPlayer
+			and from == _K.LocalPlayer.UserId
+		then
+			local viewas = _K.Registry and _K.Registry.commands and _K.Registry.commands.viewas
+			if viewas and viewas.env and viewas.env.active and viewas.env.getRealAuth then
+				return viewas.env.getRealAuth(from)
+			end
+		end
+		return from == _K.creatorId, _K.Auth.getRank(from)
+	end
+
 	local function roleParse(input: string, self: any)
 		local query = string.lower(input)
-		local rank = _K.Auth.getRank(self.command.from)
+		local definition = self.definition
+		local allowEveryone = definition and definition.allowEveryone == true
+		local useRealRank = definition and definition.useRealRank == true
+		local isCreator, rank = getEffectiveAuth(self.command.from, definition)
 		local partial, partialLower
 		for roleId, role in _K.Data.roles do
-			if role == _K.Data.roles.everyone or not (self.command.from == _K.creatorId or rank > role._rank) then
+			if
+				(role == _K.Data.roles.everyone and not allowEveryone)
+				or not (isCreator or if useRealRank then rank >= role._rank else rank > role._rank)
+			then
 				continue
 			end
 			local lowerId = string.lower(roleId)
@@ -30,14 +52,16 @@ return function(context)
 	local typeRole = {
 		validate = roleParse,
 		parse = roleParse,
-		suggestions = function(text: string, from: number)
+		suggestions = function(_text: string, from: number, definition: any?)
 			local roles = {}
-			local rank = _K.Auth.getRank(from)
+			local allowEveryone = definition and definition.allowEveryone == true
+			local useRealRank = definition and definition.useRealRank == true
+			local isCreator, rank = getEffectiveAuth(from, definition)
 			for roleId, role in _K.Data.roles do
-				if role == _K.Data.roles.everyone then
+				if role == _K.Data.roles.everyone and not allowEveryone then
 					continue
 				end
-				if from == _K.creatorId or rank > role._rank then
+				if isCreator or (if useRealRank then rank >= role._rank else rank > role._rank) then
 					table.insert(roles, { roleId, nil, role })
 				end
 			end

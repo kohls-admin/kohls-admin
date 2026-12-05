@@ -185,6 +185,8 @@ welcomeBadgeId = 0, -- Award this BadgeId to players when they join (0 = disable
 
 addToCharts = true, -- List this experience on Kohl's Admin Charts (requires Allow HTTP Requests)
 vip = true, -- Enable global VIP features & monetization (required if addToCharts is true)
+marketAnnouncements = true, -- Tell each player once per visit when a new Kohl item reaches the Market tab (needs vip)
+cosmeticDiscovery = true, -- Let players discover and join synced emotes (needs vip)
 
 chatCommands = true, -- Allow running commands via Roblox Chat
 commandRequests = true, -- Prompt same/higher rank players for permission when targeted

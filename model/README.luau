@@ -10,7 +10,7 @@ Quick Start:
 	1. Move the Kohl's Admin folder into ServerScriptService.
 	2. Configure roles, bans, and marketplace grants in Config -> Settings.
 	3. Add custom commands or addons under Config -> Addons.
-	4. Enable Allow Third Party Sales (File -> Game Settings -> Security) to earn up to 40% commission on in-game VIP and UGC sales.
+	4. Keep vip = true in Settings to earn up to 40% affiliate commission automatically on in-game VIP, UGC, and Emote sales (no Third-Party Sales setting required).
 
 Documentation & Guides:
 https://admin.kohl.gg

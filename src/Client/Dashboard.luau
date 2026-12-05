@@ -15,12 +15,12 @@ local clockStart = os.clock()
 _K.client.dashboard = {}
 _K.client.dashboard.About = About.new(_K)
 _K.client.dashboard.Bans = Bans.new(_K)
+_K.client.dashboard.Market = Market.new(_K)
 _K.client.dashboard.Commands = Commands.new(_K)
 _K.client.dashboard.Members = Members.new(_K)
 _K.client.dashboard.Servers = Servers.new(_K)
 _K.client.dashboard.Logs = Logs.new(_K)
 _K.client.dashboard.Settings = Settings.new(_K)
-_K.client.dashboard.Market = Market.new(_K)
 
 local tabs = UI.new "Tabs" {
 	CurrentPage = _K.client.dashboard.About,
@@ -221,6 +221,20 @@ UI.edit(tabs._instance.Bar.Tabs.Market.UIContent.Label)({
 })
 
 tabs._instance.Bar.Tabs.Market.UIContent:AddTag("_Keternal")
+
+-- a dot on the tab while the Kohl group has a new item this player hasn't opened the Market to see
+UI.new "Frame" {
+	Name = "News",
+	Parent = tabs._instance.Bar.Tabs.Market,
+	AnchorPoint = Vector2.new(1, 0),
+	BackgroundColor3 = Color3.fromRGB(0, 200, 0),
+	Position = UDim2.new(1, -4, 0, 4),
+	Size = UDim2.fromOffset(8, 8),
+	Visible = _K.client.dashboard.Market.news,
+	ZIndex = 2,
+
+	UI.corner(UDim.new(1, 0)),
+}
 
 local tabBarSize = UI.property(tabs._instance.Bar, "AbsoluteSize")
 
@@ -658,6 +672,18 @@ local commandsButton = UI.new "TextButton" {
 		Size = UDim2.fromScale(1, 1),
 	},
 
+	UI.new "Frame" {
+		Name = "News",
+		AnchorPoint = Vector2.new(1, 0),
+		BackgroundColor3 = Color3.fromRGB(0, 200, 0),
+		Position = UDim2.new(1, 8, 0, -8),
+		Size = UDim2.fromOffset(8, 8),
+		Visible = _K.client.dashboard.Market.news,
+		ZIndex = 2,
+
+		UI.corner(UDim.new(1, 0)),
+	},
+
 	Activated = toggleCommandsWindow,
 	MouseButton2Click = toggleCommandBarWithSound,
 	TouchLongPress = toggleCommandBarWithSound,
@@ -704,6 +730,22 @@ task.spawn(function()
 		UI.padding(12).Parent = image2.Parent
 	end
 
+	local commandsSpot = commandsButton:getInstance("IconSpot")
+	if commandsSpot then
+		UI.new "Frame" {
+			Name = "News",
+			Parent = commandsSpot,
+			AnchorPoint = Vector2.new(1, 0),
+			BackgroundColor3 = Color3.fromRGB(0, 200, 0),
+			Position = UDim2.new(1, -2, 0, 2),
+			Size = UDim2.fromOffset(8, 8),
+			Visible = _K.client.dashboard.Market.news,
+			ZIndex = 2,
+
+			UI.corner(UDim.new(1, 0)),
+		}
+	end
+
 	for _, button in { commandsButton, dashboardButton } do
 		if button.modifyTheme then
 			button:modifyTheme({ "Widget", "BorderSize", 0 })
@@ -721,6 +763,27 @@ task.spawn(function()
 		end
 	end
 end)
+
+function _K.client.openMarket()
+	if not _K.client.dashboardEnabled then
+		return
+	end
+	local market = _K.client.dashboard.Market
+	if market and tabs._containerCache[market._instance] then
+		tabs._pages:JumpTo(tabs._containerCache[market._instance])
+	end
+	if not dashboard._instance.Visible then
+		if _K.client.dashboardButtonEnabled and _K.client.TopbarPlus then
+			dashboardButton:select()
+		else
+			fakeButton.isSelected = true
+			dashboardToggle(fakeButton)
+		end
+	elseif market then
+		market._instance.Visible = true
+	end
+	dashboard:bringToFront()
+end
 
 _K.client.hotkeys.dashboard.callback = function()
 	if not _K.client.dashboardEnabled then

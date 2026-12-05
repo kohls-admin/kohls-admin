@@ -11,11 +11,16 @@ task.defer(function()
 		_K.client.ownsKAModel(true)
 	end
 
-	if (_K.LocalPlayer:GetAttribute("_KDonationLevel") or 0) > 3 then
+	local initialLevel = _K.LocalPlayer:GetAttribute("_KDonationLevel")
+	if type(initialLevel) == "number" and initialLevel > 3 then
 		return
 	end
 
 	local function openMarket()
+		if _K.client.openMarket then
+			_K.client.openMarket()
+			return
+		end
 		local market = _K.client.dashboard and _K.client.dashboard.Market
 		local tabs = _K.client.dashboard and _K.client.dashboard.Tabs
 		if market and tabs and tabs._containerCache and tabs._containerCache[market._instance] then

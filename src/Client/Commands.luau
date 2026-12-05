@@ -5,10 +5,79 @@ Commands.__index = Commands
 
 local filterRichFormat = `<font transparency="0.5">%s</font><b>%s</b><font transparency="0.5">%s</font>`
 
-local function createItem(self, lineData)
+local function hasRequiredArgs(command): boolean
+	if type(command.args) ~= "table" then
+		return false
+	end
+	for _, arg in command.args do
+		if not arg.optional then
+			return true
+		end
+	end
+	return false
+end
+
+local function promptCommandUnlock(_K, command)
+	local roles = _K.Data.roles
+	local sortedRoles = {}
+	for role, roleData in roles do
+		if _K.Auth.roleCanUseCommand(role, command) then
+			table.insert(sortedRoles, { key = role, data = roleData })
+		end
+	end
+	table.sort(sortedRoles, function(a, b)
+		local aRank = a.data._rank or math.huge
+		local bRank = b.data._rank or math.huge
+		if aRank == bRank then
+			return a.key < b.key
+		end
+		return aRank < bRank
+	end)
+	for _, entry in sortedRoles do
+		local role = entry.key
+		local roleData = entry.data
+		if role == "vip" and _K.Data.settings.vip and _K.PromptPurchaseVIP then
+			_K.PromptPurchaseVIP()
+			return
+		elseif roleData.gamepasses and roleData.gamepasses[1] then
+			_K.Service.Marketplace:PromptGamePassPurchase(_K.LocalPlayer, tonumber(roleData.gamepasses[1]) :: number)
+			return
+		elseif roleData.assets and roleData.assets[1] then
+			local assetId = tonumber(roleData.assets[1])
+			if assetId then
+				_K.Service.Marketplace:PromptPurchase(_K.LocalPlayer, assetId)
+				return
+			end
+		elseif roleData.subscriptions and roleData.subscriptions[1] then
+			_K.Service.Marketplace:PromptSubscriptionPurchase(_K.LocalPlayer, tostring(roleData.subscriptions[1]))
+			return
+		end
+	end
+end
+
+local function activateCommand(_K, command)
+	if not command then
+		return
+	end
+	if not _K.Auth.hasCommand(_K.LocalPlayer.UserId, command) then
+		promptCommandUnlock(_K, command)
+		return
+	end
+	local prefix = _K.getCommandPrefix()
+	if hasRequiredArgs(command) then
+		if _K.client.CommandBar and _K.client.CommandBar.show then
+			_K.client.CommandBar.show(`{prefix}{command.name} `)
+		end
+		return
+	end
+	task.spawn(_K.Process.runCommands, _K, _K.LocalPlayer.UserId, `{prefix}{command.name}`)
+end
+
+local function createItem(_K, self, lineData)
 	local itemRef = {
 		command = UI.signal(lineData),
 	}
+	local hovering = UI.signal(false)
 
 	local textColor = function()
 		return if itemRef.command().LocalPlayerAuthorized
@@ -25,9 +94,13 @@ local function createItem(self, lineData)
 
 	local cleanup = { tooltip }
 
-	itemRef._instance = UI.new "TextLabel" {
+	itemRef._instance = UI.new "TextButton" {
+		AutoButtonColor = false,
 		AutoLocalize = false,
-		BackgroundTransparency = 1,
+		BackgroundColor3 = UI.Theme.Secondary,
+		BackgroundTransparency = function()
+			return if hovering() then 0.85 else 1
+		end,
 		Size = self.ItemSize,
 		RichText = true,
 		FontFace = UI.Theme.Font,
@@ -38,6 +111,8 @@ local function createItem(self, lineData)
 		TextTruncate = Enum.TextTruncate.SplitWord,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextYAlignment = Enum.TextYAlignment.Top,
+
+		UI.corner(UI.Theme.CornerPadded),
 
 		UI.new "TextLabel" {
 			AutoLocalize = false,
@@ -62,6 +137,16 @@ local function createItem(self, lineData)
 			end,
 		},
 		tooltip,
+
+		MouseEnter = function()
+			hovering(true)
+		end,
+		MouseLeave = function()
+			hovering(false)
+		end,
+		Activated = function()
+			activateCommand(_K, itemRef.command:peek())
+		end,
 
 		__CLEAN = cleanup,
 	}
@@ -562,6 +647,126 @@ function Commands.new(_K)
 
 	debounceUpdateCommandsList()
 
+	local marketNews = _K.client.dashboard and _K.client.dashboard.Market and _K.client.dashboard.Market.news
+	local actionBarHeight = function()
+		return UDim2.new(1, 0, 0, UI.Theme.FontSize() + UI.Theme.PaddingDouble().Offset)
+	end
+	local actionButtonSize = function()
+		return UDim2.new(0, 0, 0, UI.Theme.FontSize() + UI.Theme.PaddingDouble().Offset)
+	end
+
+	local commandBarButton = UI.new "Button" {
+		Name = "CommandBarButton",
+		LayoutOrder = 1,
+		AutomaticSize = Enum.AutomaticSize.X,
+		Icon = UI.Theme.Image.Terminal,
+		IconProperties = { ImageColor3 = UI.Theme.PrimaryText },
+		Label = "<b>Command Bar</b>",
+		Size = actionButtonSize,
+		UI.flex("fill"),
+		Activated = function()
+			if _K.client.CommandBar and _K.client.CommandBar.show then
+				_K.client.CommandBar.show()
+			end
+		end,
+	}
+
+	local marketButton = UI.new "Button" {
+		Name = "MarketButton",
+		LayoutOrder = 2,
+		AutomaticSize = Enum.AutomaticSize.X,
+		Label = "<b>Market ✨</b>",
+		Size = actionButtonSize,
+		UI.flex("fill"),
+		Activated = function()
+			if _K.client.openMarket then
+				_K.client.openMarket()
+			end
+		end,
+	}
+	if marketNews then
+		UI.new "Frame" {
+			Name = "News",
+			Parent = marketButton._instance,
+			AnchorPoint = Vector2.new(1, 0),
+			BackgroundColor3 = Color3.fromRGB(0, 200, 0),
+			Position = UDim2.new(1, -3, 0, 3),
+			Size = UDim2.fromOffset(8, 8),
+			Visible = marketNews,
+			ZIndex = 2,
+			UI.corner(UDim.new(1, 0)),
+		}
+	end
+
+	local vipActionPurchase = { role = "vip" }
+	local vipActionButton = UI.new "Button" {
+		Name = "VIPActionButton",
+		LayoutOrder = 3,
+		AutomaticSize = Enum.AutomaticSize.X,
+		BackgroundColor3 = Color3.fromRGB(51, 95, 255),
+		BackgroundTransparency = 0.25,
+		HoverTransparency = 0,
+		Icon = "rbxasset://textures/ui/common/robux.png",
+		IconProperties = { ImageColor3 = UI.Theme.PrimaryText },
+		IconRightAlign = true,
+		Label = "<b>Unlock VIP</b>",
+		Size = actionButtonSize,
+		UI.flex("fill"),
+		UI.new "TextLabel" {
+			Name = "Price",
+			LayoutOrder = 8,
+			AutoLocalize = false,
+			AutomaticSize = Enum.AutomaticSize.XY,
+			BackgroundTransparency = 1,
+			FontFace = UI.Theme.FontMono,
+			TextSize = UI.Theme.FontSize,
+			TextColor3 = UI.Theme.PrimaryText,
+			TextStrokeColor3 = UI.Theme.Primary,
+			TextStrokeTransparency = UI.Theme.TextStrokeTransparency,
+			Text = "<b>799</b>",
+			RichText = true,
+		},
+		Activated = function()
+			if _K.PromptPurchaseVIP then
+				_K.PromptPurchaseVIP()
+			end
+		end,
+	}
+
+	local actionBar = UI.new "Frame" {
+		Name = "ActionBar",
+		LayoutOrder = 1,
+		BackgroundTransparency = 1,
+		Size = actionBarHeight,
+
+		UI.list {
+			direction = "x",
+			gap = UI.Theme.Padding,
+			verticalAlign = "center",
+		},
+
+		commandBarButton,
+		marketButton,
+		vipActionButton,
+	}
+
+	local function updateActionBar()
+		commandBarButton._instance.Visible = _K.client.commandBarEnabled == true
+		marketButton._instance.Visible = _K.client.dashboardEnabled == true
+		local showVIP = _K.Data.settings.vip == true and (_K.LocalPlayer:GetAttribute("_KDonationLevel") or 0) < 3
+		vipActionButton._instance.Visible = showVIP
+		if showVIP then
+			local onSale = _K.VIP.isOnSale()
+			vipActionButton.Label(
+				if onSale then "<b>VIP <font color='#0f0'>40% OFF</font></b>" else "<b>Unlock VIP</b>"
+			)
+			task.spawn(_K.VIP.updatePurchasePrice, vipActionPurchase, vipActionButton)
+		end
+		actionBar.Visible = commandBarButton._instance.Visible
+			or marketButton._instance.Visible
+			or vipActionButton._instance.Visible
+	end
+
 	local scroller = UI.new "ScrollerFast" {
 		Name = "Commands",
 		List = commandsList,
@@ -571,10 +776,19 @@ function Commands.new(_K)
 		ItemSize = function()
 			return UDim2.new(1, 0, 0, UI.Theme.FontSize() * 2 + UI.Theme.Padding().Offset)
 		end,
-		CreateItem = createItem,
+		CreateItem = function(scrollerSelf, lineData)
+			return createItem(_K, scrollerSelf, lineData)
+		end,
 		RenderItem = renderItem,
+		actionBar,
 		purchaseButton,
 	}
+
+	local _ = _K.Hook.authChanged:Connect(updateActionBar)
+	local _ = _K.LocalPlayer:GetAttributeChangedSignal("_KDonationLevel"):Connect(updateActionBar)
+	local _ = _K.VIP.saleStateChanged:Connect(updateActionBar)
+	UI.effect(UI.on(_K.client.settings.vip, updateActionBar, true)):get()
+	updateActionBar()
 
 	updatePurchaseButton = function()
 		local itemHeight = UI.Theme.FontSize:peek() * 2 + UI.Theme.Padding:peek().Offset

@@ -1406,7 +1406,7 @@ describe("DefaultTypes · Image & Emote", function()
 		local emoteType = _K.Registry.types.emote
 		local emotesType = _K.Registry.types.emotes
 
-		sert.eq(emoteType.filterLog, true)
+		sert.eq(emoteType.filterLog, nil)
 		sert.eq(emotesType.listable, true)
 
 		-- Transform and validate

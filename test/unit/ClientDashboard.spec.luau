@@ -341,6 +341,99 @@ do
 			end
 		end)
 
+		clientTest("Studio UI · the Market lists the Kohl group's items in a grid that fits", function()
+			local _K = clientK()
+			local UI = _K.UI
+			local catalog = _K.VIP.groupCatalog
+			-- real Roblox catalog asset ids not in scriptedUGC (deduplicated into Animated) or hiddenCatalogIds
+			local ids: { number } = {
+				1028606,
+				1028859,
+				1029025,
+				1031429,
+				1048037,
+				1073690,
+				1081239,
+				1082932,
+				1098279,
+				1125510,
+			}
+			sert(#ids > 8, `enough items to fill more than the preview, got {#ids}`)
+			local searched: { string } = {}
+			local previous = catalog.setSearcher(function(keyword: string)
+				table.insert(searched, keyword)
+				local items = {}
+				for index, id in ids do
+					table.insert(
+						items,
+						{ id = id, name = `Glitch <b>item</b> {id}`, bundle = false, price = index * 10 }
+					)
+				end
+				return { items = items, finished = false }
+			end)
+			sert.defer(function()
+				catalog.setSearcher(previous)
+				catalog.forget()
+			end)
+			catalog.forget()
+
+			openDashboard(_K)
+			jumpTo(_K, _K.client.dashboard.Market)
+			local market = _K.client.dashboard.Market._instance
+			local section = sert.waitFor(function()
+				local found = market:FindFirstChild("GroupItems")
+				if found then
+					return found
+				end
+				frames(UI, 1)
+				return nil
+			end, 5, nil, "the Market builds once it is on screen")
+			sert.eq(section.Visible, true)
+
+			local box = section.Search:FindFirstChildWhichIsA("TextBox", true)
+			sert.eq(box ~= nil, true)
+			box.Text = "glitch"
+			local grid = section:FindFirstChild("Grid", true) :: Frame
+			local function cardsShown(): { Frame }
+				local shown = {}
+				for _, child in grid:GetChildren() do
+					if child:IsA("Frame") then
+						table.insert(shown, child)
+					end
+				end
+				return shown
+			end
+			sert.waitFor(function()
+				if #cardsShown() == #ids then
+					return true
+				end
+				frames(UI, 1)
+				return false
+			end, 5, nil, "a keyword search shows every result it found")
+			sert.eq(searched[#searched], "glitch")
+
+			sert.roblox.Layout.settle(grid)
+			frames(UI, 2)
+			local left, right = grid.AbsolutePosition.X, grid.AbsolutePosition.X + grid.AbsoluteSize.X
+			for _, card in cardsShown() do
+				sert.eq(card.AbsoluteSize.X, 96)
+				sert(
+					card.AbsolutePosition.X >= left - 1 and card.AbsolutePosition.X + card.AbsoluteSize.X <= right + 1,
+					`card {card.Name} sits inside the grid`
+				)
+				local name = card:FindFirstChild("ItemName") :: TextLabel
+				sert.eq(name.Text, `Glitch <b>item</b> {card.Name}`)
+				sert.eq(name.RichText, false)
+				sert.eq(name.TextWrapped, false)
+				sert.eq(name.TextTruncate, Enum.TextTruncate.AtEnd)
+				sert.eq(card:FindFirstChild("FavoriteButton", true) ~= nil, true)
+				sert.eq(card:FindFirstChild("TryButton", true) ~= nil, true)
+			end
+			sert.eq(market:FindFirstChild("UGC"), nil)
+			sert.eq(section:FindFirstChild("ShowMore"), nil)
+			sert.eq(section.GridStatus.Visible, false)
+		end)
+
 		clientTest("Studio UI · font size changes keep tabs measured and rows intact", function()
 			local _K = clientK()
 			local UI = _K.UI
@@ -1775,6 +1868,120 @@ describe("Client and UI", function()
 				)
 				marketSvc.PromptGamePassPurchaseFinished:Fire(cEnv.Players.LocalPlayer, 5411126, true)
 				fastRun(0.2)
+
+				-- Market group catalog grid search, infinite scroll, controls, and news dot clearing when announcements toggle off
+				sert.eq(dash.Market._instance:FindFirstChild("UGC"), nil)
+				local prevSearcher = cK.VIP.groupCatalog.setSearcher(function(_kw: string)
+					return {
+						items = {
+							{ id = 77001, name = "Kohl Hat", bundle = false, price = 50 },
+							{ id = 77002, name = "Kohl Bundle", bundle = true, price = 100 },
+						},
+						finished = false,
+						next = function()
+							return { { id = 77003, name = "Kohl Crown", bundle = false, price = 75 } }, true
+						end,
+					}
+				end)
+				cK.VIP.groupCatalog.forget()
+				local groupSection = dash.Market._instance:FindFirstChild("GroupItems")
+				sert.eq(groupSection ~= nil, true)
+				sert.eq(groupSection:FindFirstChild("ShowMore"), nil)
+				-- Looking for more games link sits above GroupItems
+				local catalogLink = dash.Market._instance:FindFirstChild("CatalogLink", true)
+				sert.eq(catalogLink ~= nil, true)
+				local linkRow = catalogLink and catalogLink.Parent
+				local children = dash.Market._instance:GetChildren()
+				local linkIdx, groupIdx = table.find(children, linkRow), table.find(children, groupSection)
+				sert(linkIdx ~= nil and groupIdx ~= nil and linkIdx < groupIdx, "CatalogLink row sits above GroupItems")
+
+				local origSecondary = cK.UI.Theme.Secondary:peek()
+				local origHeavy = cK.UI.Theme.TransparencyHeavy:peek()
+				local searchBox = groupSection.Search:FindFirstChildWhichIsA("TextBox", true)
+				if searchBox then
+					searchBox.Text = "kohl"
+				end
+				fastRun(0.6)
+				local catalogGrid = groupSection:FindFirstChild("Grid", true)
+				local card1 = catalogGrid and catalogGrid:FindFirstChild("77001")
+				local card2 = catalogGrid and catalogGrid:FindFirstChild("77002")
+				sert.eq(card1 ~= nil, true)
+				sert.eq(card2 ~= nil, true)
+				local actionBtn1 = card1 and card1:FindFirstChild("Button") :: TextButton?
+				sert.eq(actionBtn1 ~= nil, true)
+				if actionBtn1 then
+					sert.eq(actionBtn1.Size.Y.Offset, 32)
+					local lbl = actionBtn1:FindFirstChild("Label", true) :: TextLabel?
+					sert.eq(lbl ~= nil and lbl.TextSize, cK.UI.Theme.FontSizeLarge:peek())
+				end
+				local itemName = card1 and card1:FindFirstChild("ItemName") :: TextLabel?
+				sert.eq(itemName ~= nil, true)
+				if itemName then
+					sert.eq(itemName.TextWrapped, false)
+					sert.eq(itemName.TextTruncate, Enum.TextTruncate.AtEnd)
+				end
+				sert.eq(card1 and card1:FindFirstChild("FavoriteButton", true) ~= nil, true)
+				local tryBtn = card1 and card1:FindFirstChild("TryButton", true) :: TextButton?
+				sert.eq(tryBtn ~= nil, true)
+				if tryBtn then
+					sert.eq(tryBtn.Visible, true)
+					tryBtn.Activated:Fire()
+					fastRun(0.1)
+					sert.eq(tryBtn.Text, "<b>HIDE</b>")
+					tryBtn.Activated:Fire()
+					fastRun(0.1)
+					sert.eq(tryBtn.Visible, false)
+				end
+
+				-- Infinite scroll triggers next page automatically when scrolled near bottom
+				dash.Market._instance.CanvasPosition = Vector2.new(0, 500)
+				dash.Market._instance:GetPropertyChangedSignal("CanvasPosition"):Fire()
+				fastRun(0.2)
+				sert.eq(catalogGrid ~= nil and catalogGrid:FindFirstChild("77003") ~= nil, true)
+				-- Bundle purchase completion only marks the matching bundle key, not an asset with the same id
+				local tryBtn2 = card2 and card2:FindFirstChild("TryButton", true) :: TextButton?
+				marketSvc.PromptBulkPurchaseFinished:Fire(
+					cEnv.Players.LocalPlayer,
+					Enum.MarketplaceBulkPurchasePromptStatus.Completed,
+					{
+						Items = {
+							{
+								Id = "77002",
+								Type = Enum.MarketplaceProductType.AvatarBundle,
+								Status = Enum.MarketplaceItemPurchaseStatus.Success,
+							},
+						},
+					}
+				)
+				fastRun(0.1)
+				if tryBtn2 then
+					sert.eq(tryBtn2.Visible, false)
+				end
+				-- Owned WEAR / HIDE button colors stay local to the card and never mutate UI.Theme.Secondary
+				local actionBtn2 = card2 and card2:FindFirstChild("Button") :: TextButton?
+				sert.eq(actionBtn2 ~= nil, true)
+				if actionBtn2 then
+					sert.eq(actionBtn2.BackgroundColor3, Color3.fromRGB(0, 200, 0))
+					sert.eq(cK.UI.Theme.Secondary:peek(), origSecondary)
+					sert.eq(cK.UI.Theme.TransparencyHeavy:peek(), origHeavy)
+					actionBtn2.Activated:Fire()
+					fastRun(0.1)
+					sert.eq(actionBtn2.BackgroundColor3, Color3.fromRGB(200, 0, 0))
+					sert.eq(cK.UI.Theme.Secondary:peek(), origSecondary)
+					sert.eq(cK.UI.Theme.TransparencyHeavy:peek(), origHeavy)
+					actionBtn2.Activated:Fire()
+					fastRun(0.1)
+					sert.eq(actionBtn2.BackgroundColor3, Color3.fromRGB(0, 200, 0))
+				end
+				dash.Market.news(true)
+				sert.eq(dash.Market.news:peek(), true)
+				cK.client.settings.marketAnnouncements(false)
+				fastRun(0.1)
+				sert.eq(dash.Market.news:peek(), false)
+				cK.client.settings.marketAnnouncements(true)
+				cK.VIP.groupCatalog.setSearcher(prevSearcher)
+				cK.VIP.groupCatalog.forget()
+
 				local clickedMarketText, clickedMarketImg = false, false
 				for _, desc in dash.Market._instance:GetDescendants() do
 					if not clickedMarketText and desc:IsA("TextButton") then
@@ -2979,6 +3186,403 @@ describe("Client and UI · Dashboard ping & 2026 Compliance", function()
 			cK.client.settings.freeAdmin(origFreeAdminSignal, true)
 			cK.client.members(cK.Data.members, true)
 			fastRun(0.05)
+		end
+	)
+
+	test(
+		"VIP funnel separates passive join toast from first-open popup, hides pre-sale 40% countdown, and guarantees 10m sale toast",
+		function()
+			ClientHarness.resetFullClientSut()
+			local world, srvMounted, cliMounted, sK, cK = getOrCreateFullClientSut()
+			local function fastRun(seconds: number)
+				world:step(1 / 60)
+				if seconds > 1 / 30 then
+					world:step(seconds - 1 / 60)
+				end
+			end
+
+			local srvPlayer = srvMounted.env.Players:GetPlayers()[1]
+			local cliPlayer = cliMounted.env.Players.LocalPlayer
+			cliPlayer:SetAttribute("_KDonationLevel", 0)
+			cliPlayer:SetAttribute("_KInitialJoin", cliMounted.env.workspace:GetServerTimeNow())
+			cK.Data.settings.vip = true
+			cK.Data.settings.chatCommandsNotification = true
+			cK.VIP.popup.Visible = false
+			cK.client.dashboard.Commands._instance.Visible = false
+			cK.client.dashboard.Window._instance.Visible = false
+
+			local notifications: { any } = {}
+			local dialogs: { any } = {}
+			local origNotify = cK.Notify
+			cK.Notify = function(info: any)
+				table.insert(notifications, info)
+				local d = origNotify(info)
+				if d then
+					table.insert(dialogs, d)
+				end
+				return d
+			end
+
+			local function closeDialogs()
+				for _, d in dialogs do
+					if d and d.Close and type(d.Close:peek()) == "function" then
+						d.Close:peek()()
+					end
+				end
+				table.clear(dialogs)
+				fastRun(0.05)
+			end
+
+			-- 1. Passive join toast fires via Remote.VIPNotification without opening popup or blocking first-open popup
+			sK.Remote.VIPNotification:Fire(srvPlayer)
+			fastRun(0.1)
+			sert.eq(#notifications, 1)
+			sert.eq(cK.VIP.popup.Visible, false)
+
+			-- 2. Opening Commands pops VIP.popup once at full price with no pre-sale "40% OFF in" countdown leak
+			cK.client.dashboard.Commands._instance.Visible = true
+			fastRun(0.1)
+			sert.eq(cK.VIP.popup.Visible, true)
+			local header = cK.VIP.popup.Frame.Title.Header
+			sert.eq(string.find(header.Text, "VIP CHAT COMMANDS", 1, true) ~= nil, true)
+			sert.eq(string.find(header.Text, "40% OFF in", 1, true), nil)
+			sert.eq(cK.VIP.popup.Frame.BuyFrame.OriginalPrice.Visible, false)
+
+			-- Reopening Commands does not re-pop VIP.popup
+			cK.VIP.popup.Visible = false
+			cK.client.dashboard.Commands._instance.Visible = false
+			fastRun(0.05)
+			cK.client.dashboard.Commands._instance.Visible = true
+			fastRun(0.05)
+			sert.eq(cK.VIP.popup.Visible, false)
+
+			-- 3. postCommand toast respects 300s cooldown after passive join toast
+			closeDialogs()
+			local countBeforePost = #notifications
+			cK.Hook.postCommand:Fire()
+			fastRun(0.05)
+			sert.eq(#notifications, countBeforePost)
+
+			-- 4. Forced 10-minute sale toast bypasses 300s cooldown once when onSale is active
+			cliPlayer:SetAttribute("_KInitialJoin", cliMounted.env.workspace:GetServerTimeNow() - 605)
+			cK.client.VIPNotification(true)
+			fastRun(0.05)
+			sert.eq(#notifications, countBeforePost + 1)
+			sert.eq(string.find(notifications[#notifications].Text, "40% OFF", 1, true) ~= nil, true)
+
+			-- Second forced sale call does not duplicate the 40% OFF toast
+			closeDialogs()
+			cK.client.VIPNotification(true)
+			fastRun(0.05)
+			sert.eq(#notifications, countBeforePost + 1)
+
+			-- 5. After 10 minutes elapse on Popup schedule, Popup switches to SALE_ASSET_ID and shows 40% OFF strikethrough,
+			-- and postCommand fires a toast once the 300s cooldown has elapsed
+			world:step(605)
+			closeDialogs()
+			local countBeforePostAfterCooldown = #notifications
+			cK.VIP.popup.Visible = false
+			cK.Hook.postCommand:Fire()
+			fastRun(0.05)
+			sert.eq(#notifications, countBeforePostAfterCooldown + 1)
+
+			cK.VIP.popup.Visible = true
+			fastRun(0.05)
+			sert.eq(cK.VIP.isOnSale(), true)
+			sert.eq(cK.VIP.getActiveAssetId(), cK.VIP.SALE_ASSET_ID)
+			sert.eq(string.find(header.Text, "40% OFF", 1, true) ~= nil, true)
+			sert.eq(cK.VIP.popup.Frame.BuyFrame.OriginalPrice.Visible, true)
+
+			cK.Notify = origNotify
+		end
+	)
+
+	test(
+		"Commands rows are clickable for execution/unlock prompts, ActionBar opens CommandBar/Market/VIP, and KACommandsButton mirrors Market.news",
+		function()
+			local world, _srvMounted, cliMounted, _sK, cK = getOrCreateFullClientSut()
+			local function fastRun(seconds: number)
+				world:step(1 / 60)
+				if seconds > 1 / 30 then
+					world:step(seconds - 1 / 60)
+				end
+			end
+
+			local cliPlayer = cliMounted.env.Players.LocalPlayer
+			local cliMarket = cliMounted.env.game:GetService("MarketplaceService")
+			local cmds = cK.client.dashboard.Commands
+			local cmdsFrame = cmds._instance
+
+			-- 1. ActionBar buttons & KACommandsButton news dot
+			cliPlayer:SetAttribute("_KDonationLevel", 0)
+			cK.Data.settings.vip = true
+			cK.client.commandBarEnabled = true
+			cK.client.dashboardEnabled = true
+			cK.Hook.authChanged:Fire()
+			fastRun(0.05)
+
+			local actionBar = cmdsFrame:FindFirstChild("ActionBar")
+			sert.ok(actionBar)
+			local cmdBarBtn = actionBar:FindFirstChild("CommandBarButton")
+			local marketBtn = actionBar:FindFirstChild("MarketButton")
+			local vipBtn = actionBar:FindFirstChild("VIPActionButton")
+			sert.ok(cmdBarBtn)
+			sert.ok(marketBtn)
+			sert.ok(vipBtn)
+			sert.eq(cmdBarBtn.Visible, true)
+			sert.eq(marketBtn.Visible, true)
+			sert.eq(vipBtn.Visible, true)
+
+			-- Market.news mirrors onto both KACommandsButton and Commands MarketButton
+			local topNews = cK.client.commandsButton:FindFirstChild("News")
+			local barNews = marketBtn:FindFirstChild("News")
+			sert.ok(topNews)
+			sert.ok(barNews)
+			cK.client.dashboard.Market.news(true)
+			fastRun(0.05)
+			sert.eq(topNews.Visible, true)
+			sert.eq(barNews.Visible, true)
+			cK.client.dashboard.Market.news(false)
+			fastRun(0.05)
+			sert.eq(topNews.Visible, false)
+			sert.eq(barNews.Visible, false)
+
+			-- Clicking CommandBarButton opens CommandBar
+			cK.client.CommandBar.hide()
+			cmdBarBtn.Activated:Fire()
+			fastRun(0.05)
+			sert.eq(cK.client.CommandBar.Bar.Visible, true)
+			cK.client.CommandBar.hide()
+
+			-- Clicking MarketButton opens Dashboard directly on the Market page via openMarket and brings Window to front
+			local broughtToFront = false
+			local origBringToFront = cK.client.dashboard.Window.bringToFront
+			cK.client.dashboard.Window.bringToFront = function(self, ...)
+				broughtToFront = true
+				return origBringToFront(self, ...)
+			end
+			cK.client.dashboard.Window._instance.Visible = false
+			cK.client.dashboard.Market._instance.Visible = false
+			marketBtn.Activated:Fire()
+			fastRun(0.1)
+			sert.eq(cK.client.dashboard.Window._instance.Visible, true)
+			sert.eq(cK.client.dashboard.Market._instance.Visible, true)
+			sert.eq(broughtToFront, true)
+			cK.client.dashboard.Window.bringToFront = origBringToFront
+
+			-- ActionBar buttons react to auth flags, settings.vip, donationLevel, and saleStateChanged
+			cK.client.commandBarEnabled = false
+			cK.client.dashboardEnabled = false
+			cK.Hook.authChanged:Fire()
+			fastRun(0.05)
+			sert.eq(cmdBarBtn.Visible, false)
+			sert.eq(marketBtn.Visible, false)
+			cK.client.commandBarEnabled = true
+			cK.client.dashboardEnabled = true
+			cK.Hook.authChanged:Fire()
+			fastRun(0.05)
+			sert.eq(cmdBarBtn.Visible, true)
+			sert.eq(marketBtn.Visible, true)
+
+			-- Clicking VIPActionButton opens VIP popup; donationLevel >= 3 and settings.vip=false hide VIPActionButton
+			cK.VIP.popup.Visible = false
+			vipBtn.Activated:Fire()
+			fastRun(0.05)
+			sert.eq(cK.VIP.popup.Visible, true)
+			cK.VIP.popup.Visible = false
+			cliPlayer:SetAttribute("_KDonationLevel", 3)
+			fastRun(0.05)
+			sert.eq(vipBtn.Visible, false)
+			cliPlayer:SetAttribute("_KDonationLevel", 0)
+			fastRun(0.05)
+			sert.eq(vipBtn.Visible, true)
+			cK.Data.settings.vip = false
+			cK.client.settings.vip(false)
+			fastRun(0.05)
+			sert.eq(vipBtn.Visible, false)
+			cK.Data.settings.vip = true
+			cK.client.settings.vip(true)
+			cliPlayer:SetAttribute("_KInitialJoin", cliMounted.env.workspace:GetServerTimeNow() - 610)
+			cK.VIP.saleStateChanged:Fire(true, cK.VIP.SALE_ASSET_ID)
+			fastRun(0.05)
+			sert.eq(vipBtn.Visible, true)
+			local vipLabel = vipBtn:FindFirstChild("Label", true)
+			sert.eq(vipLabel ~= nil and string.find(vipLabel.Text, "40% OFF", 1, true) ~= nil, true)
+
+			-- 2. Clickable command rows: authorized 0-arg runs, required-arg pre-fills CommandBar, locked rows prompt unlock
+			cK.Data.roles.gp_click_role = {
+				_key = "gp_click_role",
+				_rank = 1,
+				name = "GP Click",
+				color = "#0ff",
+				groups = { "gpclickgroup" },
+				gamepasses = { 777001 },
+				permissions = {},
+			}
+			cK.Data.roles.asset_click_role = {
+				_key = "asset_click_role",
+				_rank = 1,
+				name = "Asset Click",
+				color = "#ff0",
+				groups = { "assetclickgroup" },
+				assets = { 777002 },
+				permissions = {},
+			}
+			cK.Data.roles.sub_click_role = {
+				_key = "sub_click_role",
+				_rank = 1,
+				name = "Sub Click",
+				color = "#f0f",
+				groups = { "subclickgroup" },
+				subscriptions = { "EXP-777003" },
+				permissions = {},
+			}
+
+			cK.Registry.registerCommand(cK, {
+				name = "clickzero",
+				aliases = {},
+				description = "Zero arg clickable cmd",
+				group = "Utility",
+				args = {},
+				runClient = function() end,
+			})
+			cK.Registry.registerCommand(cK, {
+				name = "clickarg",
+				aliases = {},
+				description = "Required arg clickable cmd",
+				group = "Utility",
+				args = { { type = "string", name = "target", description = "Target arg" } },
+				runClient = function() end,
+			})
+			cK.Registry.registerCommand(cK, {
+				name = "clickvip",
+				aliases = {},
+				description = "Locked VIP cmd",
+				group = "VIP",
+				args = {},
+				run = function() end,
+			})
+			cK.Registry.registerCommand(cK, {
+				name = "clickgp",
+				aliases = {},
+				description = "Locked GP cmd",
+				group = "GPClickGroup",
+				args = {},
+				run = function() end,
+			})
+			cK.Registry.registerCommand(cK, {
+				name = "clickasset",
+				aliases = {},
+				description = "Locked asset cmd",
+				group = "AssetClickGroup",
+				args = {},
+				run = function() end,
+			})
+			cK.Registry.registerCommand(cK, {
+				name = "clicksub",
+				aliases = {},
+				description = "Locked sub cmd",
+				group = "SubClickGroup",
+				args = {},
+				run = function() end,
+			})
+
+			local ranCommands: { string } = {}
+			local shownBarTexts: { string } = {}
+			local promptedPasses: { number } = {}
+			local promptedAssets: { number } = {}
+			local promptedSubs: { string } = {}
+
+			local origRunCommands = cK.Process.runCommands
+			local origBarShow = cK.client.CommandBar.show
+			local origHasCommand = cK.Auth.hasCommand
+			local mktMethods = rawget(cliMarket, "_methods") or {}
+			rawset(cliMarket, "_methods", mktMethods)
+			local origPromptPass = mktMethods.PromptGamePassPurchase
+			local origPromptAsset = mktMethods.PromptPurchase
+			local origPromptSub = mktMethods.PromptSubscriptionPurchase
+
+			cK.Process.runCommands = function(_k, _from, text)
+				table.insert(ranCommands, text)
+			end
+			cK.client.CommandBar.show = function(text: string?)
+				table.insert(shownBarTexts, text or "")
+			end
+			cK.Auth.hasCommand = function(_uid, cmd)
+				local name = if type(cmd) == "table" then cmd.name else cmd
+				return name == "clickzero" or name == "clickarg"
+			end
+			mktMethods.PromptGamePassPurchase = function(_self, _plr, passId)
+				table.insert(promptedPasses, passId)
+			end
+			mktMethods.PromptPurchase = function(_self, _plr, assetId)
+				table.insert(promptedAssets, assetId)
+			end
+			mktMethods.PromptSubscriptionPurchase = function(_self, _plr, subId)
+				table.insert(promptedSubs, subId)
+			end
+
+			local clickList = {
+				cK.Registry.commands.clickzero,
+				cK.Registry.commands.clickarg,
+				cK.Registry.commands.clickvip,
+				cK.Registry.commands.clickgp,
+				cK.Registry.commands.clickasset,
+				cK.Registry.commands.clicksub,
+			}
+			for _, cmd in clickList do
+				cmd.LocalPlayerAuthorized = cmd.name == "clickzero" or cmd.name == "clickarg"
+			end
+
+			local row = cmds.CreateItem:peek()(cmds, clickList[1])
+			sert.eq(row._instance:IsA("TextButton"), true)
+			sert.eq(row._instance.BackgroundTransparency, 1)
+			row._instance.MouseEnter:Fire()
+			fastRun(0.05)
+			sert.eq(row._instance.BackgroundTransparency, 0.85)
+			row._instance.MouseLeave:Fire()
+			fastRun(0.05)
+			sert.eq(row._instance.BackgroundTransparency, 1)
+
+			-- Authorized 0-arg -> runs directly
+			row.command(clickList[1], true)
+			row._instance.Activated:Fire()
+			fastRun(0.05)
+			sert.eq(ranCommands[1], ";clickzero")
+
+			-- Authorized required-arg -> pre-fills CommandBar
+			row.command(clickList[2], true)
+			row._instance.Activated:Fire()
+			fastRun(0.05)
+			sert.eq(shownBarTexts[1], ";clickarg ")
+
+			-- Locked VIP -> opens VIP.popup
+			cK.VIP.popup.Visible = false
+			row.command(clickList[3], true)
+			row._instance.Activated:Fire()
+			fastRun(0.05)
+			sert.eq(cK.VIP.popup.Visible, true)
+			cK.VIP.popup.Visible = false
+
+			-- Locked gamepass, asset, subscription -> prompt corresponding Marketplace APIs
+			row.command(clickList[4], true)
+			row._instance.Activated:Fire()
+			row.command(clickList[5], true)
+			row._instance.Activated:Fire()
+			row.command(clickList[6], true)
+			row._instance.Activated:Fire()
+			fastRun(0.05)
+			sert.eq(promptedPasses, { 777001 })
+			sert.eq(promptedAssets, { 777002 })
+			sert.eq(promptedSubs, { "EXP-777003" })
+
+			-- Restore stubs
+			cK.Process.runCommands = origRunCommands
+			cK.client.CommandBar.show = origBarShow
+			cK.Auth.hasCommand = origHasCommand
+			mktMethods.PromptGamePassPurchase = origPromptPass
+			mktMethods.PromptPurchase = origPromptAsset
+			mktMethods.PromptSubscriptionPurchase = origPromptSub
 		end
 	)
 

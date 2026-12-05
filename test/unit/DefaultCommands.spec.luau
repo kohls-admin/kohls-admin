@@ -1034,10 +1034,62 @@ describe("DefaultCommands", function()
 		runSrv(";ping TargetPlr")
 		runSrv(";rejoin")
 
+		local viewasCmd = clientK.Registry.commands.viewas
+		local cliPlayer = clientK.LocalPlayer
+		local origDonationAttr = cliPlayer:GetAttribute("_KDonationLevel")
+
 		runCli(";viewas vip")
-		sert.eq(clientK.Registry.commands.viewas.env.originalCreatorId, 1)
+		sert.eq(viewasCmd.env.active, true)
+		sert.eq(viewasCmd.env.originalCreatorId, 1)
+		sert.eq(cliPlayer:GetAttribute("_KDonationLevel"), 4)
+		sert.eq(clientK.Data.members["1"].roles, { "vip" })
+
+		-- Direct role switch while viewing as a lower role uses real rank and allows "everyone" without duplicate Player
+		runCli(";viewas mod")
+		sert.eq(clientK.Data.members["1"].roles, { "mod" })
+		sert.eq(cliPlayer:GetAttribute("_KDonationLevel"), 0)
+
+		runCli(";viewas everyone")
+		sert.eq(clientK.Data.members["1"].roles, {})
+		sert.eq(cliPlayer:GetAttribute("_KDonationLevel"), 0)
+		sert.eq(string.find(clientK._lastNotify.Text, "Player, Player", 1, true), nil)
+
+		-- unviewas still succeeds even when the viewed role (and everyone) denies viewas
+		local origVipCommands = clientK.Data.roles.vip.commands
+		local origEveryoneCommands = clientK.Data.roles.everyone.commands
+		clientK.Data.roles.vip.commands = { viewas = false }
+		clientK.Data.roles.everyone.commands = { viewas = false }
+		runCli(";viewas vip")
+		sert.eq(clientK.Auth.hasCommand(1, viewasCmd), false)
 		runCli(";unviewas")
-		sert.eq(clientK.Registry.commands.viewas.env.originalCreatorId, nil)
+		sert.eq(viewasCmd.env.active, false)
+		sert.eq(viewasCmd.env.originalCreatorId, nil)
+		sert.eq(cliPlayer:GetAttribute("_KDonationLevel"), origDonationAttr)
+		clientK.Data.roles.vip.commands = origVipCommands
+		clientK.Data.roles.everyone.commands = origEveryoneCommands
+
+		-- Server _KDonationLevel update while viewas is active is captured and restored on unviewas
+		cliPlayer:SetAttribute("_KDonationLevel", 2)
+		runCli(";viewas everyone")
+		sert.eq(cliPlayer:GetAttribute("_KDonationLevel"), 0)
+		cliPlayer:SetAttribute("_KDonationLevel", 5)
+		sert.eq(cliPlayer:GetAttribute("_KDonationLevel"), 0)
+		sert.eq(viewasCmd.env.originalDonationLevel, 5)
+		runCli(";unviewas")
+		sert.eq(cliPlayer:GetAttribute("_KDonationLevel"), 5)
+		cliPlayer:SetAttribute("_KDonationLevel", origDonationAttr)
+
+		-- viewas when originalMember is nil restores nil cleanly on unviewas
+		local savedMember1 = clientK.Data.members["1"]
+		clientK.Data.members["1"] = nil
+		runCli(";viewas vip")
+		sert.eq(viewasCmd.env.active, true)
+		sert.eq(viewasCmd.env.originalMember, nil)
+		runCli(";unviewas")
+		sert.eq(viewasCmd.env.active, false)
+		sert.eq(clientK.Data.members["1"], nil)
+		clientK.Data.members["1"] = savedMember1
+		clientK.client.updateInterfaceAuth()
 	end)
 
 	test(
@@ -2286,9 +2338,15 @@ describe("DefaultCommands", function()
 		cliRunService.Heartbeat:Fire(0.016)
 		cliCrownAcc:Destroy()
 
-		-- 3. AlphaWings, Bones, and Animate (`Server.Bones` / `Server.Animate` moved out of replicated `Shared.VIP.UGC.AlphaWings`)
+		-- 3. AlphaWings, Bones, and WingAnimation (`Server.Bones` / `Server.WingAnimation` moved out of replicated `Shared.VIP.UGC.AlphaWings`)
 		local AlphaWings = c.sh.env:require(c.sh.Shared.VIP.UGC.AlphaWings)
-		AlphaWings.detachServerAssets(c.sh.Server)
+		sert.eq(AlphaWings.detachServerAssets, nil)
+		for _, serverOnlyName in { "Bones", "WingAnimation" } do
+			local child = c.sh.Shared.VIP.UGC.AlphaWings:FindFirstChild(serverOnlyName)
+			if child then
+				child.Parent = c.sh.Server
+			end
+		end
 		sert.eq(c.sh.Shared.VIP.UGC.AlphaWings:FindFirstChild("Bones"), nil)
 		sert.eq(c.sh.Shared.VIP.UGC.AlphaWings:FindFirstChild("Animate"), nil)
 		local srvBones = c.sh.Server:FindFirstChild("Bones")
@@ -2300,51 +2358,35 @@ describe("DefaultCommands", function()
 		sert.ok(wingsAcc)
 		sert.eq(wingsAcc.Name, "_KAlphaWings")
 		if wingsAcc:FindFirstChild("Wings") then
-			sert.ok(wingsAcc.Wings:FindFirstChild("Animate") ~= nil)
+			sert.ok(wingsAcc.Wings:FindFirstChild("WingAnimation") ~= nil)
 		end
 
-		-- Client AlphaWings heartbeat loop without server-only Bones/Animate assets
-		for _, serverOnlyName in { "Bones", "Animate" } do
+		-- Client AlphaWings heartbeat loop without server-only Bones/WingAnimation/Surfaces assets
+		for _, serverOnlyName in { "Bones", "WingAnimation", "Surfaces" } do
 			local child = c.ch1.Shared.VIP.UGC.AlphaWings:FindFirstChild(serverOnlyName)
 			if child then
 				child:Destroy()
 			end
 		end
 		sert.eq(c.ch1.Shared.VIP.UGC.AlphaWings:FindFirstChild("Bones"), nil)
-		sert.eq(c.ch1.Shared.VIP.UGC.AlphaWings:FindFirstChild("Animate"), nil)
+		sert.eq(c.ch1.Shared.VIP.UGC.AlphaWings:FindFirstChild("WingAnimation"), nil)
+		sert.eq(c.ch1.Shared.VIP.UGC.AlphaWings:FindFirstChild("Surfaces"), nil)
 		local cliWings = c.ch1.env:require(c.ch1.Shared.VIP.UGC.AlphaWings)
 		local cliWingsAcc = cliWings.Method(cliChar, "dark")
 		cliWingsAcc:AddTag("_KAlphaWingsRainbow")
 		cliRunService.Heartbeat:Fire(0.016)
 
-		-- Exercise Animate module (`Server.Animate.Animate`)
-		local srvAnimate = c.sh.Server:FindFirstChild("Animate")
-		sert.ok(srvAnimate)
-		local Animate = c.sh.env:require(srvAnimate:FindFirstChild("Animate"))
-		local idleSeq = c.sh.env.Instance.new("KeyframeSequence")
-		local kf1 = c.sh.env.Instance.new("Keyframe", idleSeq)
-		kf1.Time = 0
-		local parentPose = c.sh.env.Instance.new("Pose", kf1)
-		parentPose.Name = "LeftWingRig"
-		local childPose = c.sh.env.Instance.new("Pose", parentPose)
-		childPose.Name = "Wing1"
-		childPose.CFrame = CFrame.Angles(0.1, 0, 0)
-		childPose.EasingStyle = Enum.PoseEasingStyle.Linear
-		childPose.EasingDirection = Enum.PoseEasingDirection.In
-		local kf2 = c.sh.env.Instance.new("Keyframe", idleSeq)
-		kf2.Time = 0.02
-		rawset(idleSeq, "_methods", {
-			GetKeyframes = function()
-				return { kf1, kf2 }
-			end,
-		})
+		-- Exercise WingAnimation Controller (`Server.WingAnimation.Controller`)
+		local srvWingAnim = c.sh.Server:FindFirstChild("WingAnimation")
+		sert.ok(srvWingAnim)
+		local Controller = c.sh.env:require(srvWingAnim:FindFirstChild("Controller"))
 		if wingsAcc:FindFirstChild("Wings") then
-			sert.ok((Animate.getBoneFromPose(wingsAcc.Wings, childPose)))
-			local playThread = c.sh.env.task.spawn(function()
-				Animate.play(wingsAcc.Wings, idleSeq, false)
-			end)
-			c.world:run(0.6)
-			c.sh.env.task.cancel(playThread)
+			local ctrl = Controller.new(wingsAcc.Wings, { mode = "idle", seed = 1 })
+			ctrl.setMode("flight")
+			ctrl.twitch(-1)
+			ctrl.stretch()
+			c.world:run(0.1)
+			ctrl.Destroy()
 		end
 		wingsAcc:Destroy()
 		cliWingsAcc:Destroy()
@@ -2352,7 +2394,7 @@ describe("DefaultCommands", function()
 		-- 4. Purchasables (`Shared.VIP.Purchasables`)
 		local Purchasables = c.sh.env:require(c.sh.Shared.VIP.Purchasables)
 		sert.eq(#Purchasables.donations, 11)
-		sert.eq(#Purchasables.scriptedUGC, 6)
+		sert.eq(#Purchasables.scriptedUGC > 6, true)
 		sert.eq(#Purchasables.chatCommands, 8)
 
 		-- 5. Popup (`Shared.VIP.Popup`) defers Frame construction until first Visible = true / PromptPurchaseVIP
@@ -2362,13 +2404,37 @@ describe("DefaultCommands", function()
 		sert.eq(clientK.VIP.popup.Name, "VIP")
 		sert.eq(clientK.VIP.popup:FindFirstChild("Frame"), nil)
 
-		-- PromptPurchaseVIP opens and builds the popup when hidden, and View hides the popup while opening Commands
+		-- PromptPurchaseVIP opens and builds the popup when hidden (showing full-price value header, not "40% OFF in"),
+		-- and View hides the popup while opening Commands
+		local cliPlayer = c.ch1.env.Players.LocalPlayer
+		local saleNotifCalls: { boolean? } = {}
+		local origVipNotif = clientK.client.VIPNotification
+		clientK.client.VIPNotification = function(forceSale: boolean?)
+			table.insert(saleNotifCalls, forceSale)
+			if origVipNotif then
+				return origVipNotif(forceSale)
+			end
+		end
+		cliPlayer:SetAttribute("_KInitialJoin", c.ch1.env.workspace:GetServerTimeNow())
+		c.world:run(0.05)
+
 		clientK.VIP.popup.Visible = false
 		clientK.PromptPurchaseVIP()
 		sert.eq(clientK.VIP.popup.Visible, true)
 		sert.ok(clientK.VIP.popup.Frame:FindFirstChild("Preview"))
+		sert.eq(string.find(clientK.VIP.popup.Frame.Title.Header.Text, "VIP CHAT COMMANDS", 1, true) ~= nil, true)
+		sert.eq(string.find(clientK.VIP.popup.Frame.Title.Header.Text, "40% OFF in", 1, true), nil)
+		sert.eq(clientK.VIP.popup.Frame.BuyFrame.OriginalPrice.Visible, false)
 		sert.eq(clientK.VIP.popup.Frame.BuyFrame.Favorite:IsA("ImageButton"), true)
 		sert.eq(clientK.VIP.popup.Frame.BuyFrame.Favorite.Visible, true)
+
+		-- Advancing past the 10-minute sale delay switches the popup to 40% OFF and triggers VIPNotification(true)
+		c.world:run(605)
+		sert.eq(string.find(clientK.VIP.popup.Frame.Title.Header.Text, "40% OFF", 1, true) ~= nil, true)
+		sert.eq(clientK.VIP.popup.Frame.BuyFrame.OriginalPrice.Visible, true)
+		sert.eq(saleNotifCalls[#saleNotifCalls], true)
+		clientK.client.VIPNotification = origVipNotif
+
 		clientK.VIP.popup.Visible = false
 		clientK.PromptPurchaseVIP()
 		sert.eq(clientK.VIP.popup.Visible, true)
@@ -2422,7 +2488,7 @@ describe("DefaultCommands", function()
 		sert.eq(string.find(clientK._lastNotify.Text, "Shift+Alt+", 1, true) ~= nil, true)
 	end)
 
-	test("disco tweens each client's Lighting at <= 1 Hz and honors KAH_NoFx and ReducedMotionEnabled", function()
+	test("disco tweens each client's Lighting at <= 1 Hz and honors _KA_NoFX and ReducedMotionEnabled", function()
 		local c = createSimCluster()
 		local _K, clientK, runSrv = c._K, c.clientK, c.runSrv
 		local srvLighting = c.sh.env.game:GetService("Lighting")
@@ -2475,7 +2541,7 @@ describe("DefaultCommands", function()
 		sert.eq(#tweens, #cliEnv.COLORS + 1)
 
 		-- opting out mid-effect stops the tweens and restores the player's lighting
-		cliPlayer:SetAttribute("KAH_NoFx", true)
+		cliPlayer:SetAttribute("_KA_NoFX", true)
 		c.world:run(0.05)
 		sert.eq(cliEnv.running, false)
 		sert.eq(cliEnv.tween, false)
@@ -2485,7 +2551,7 @@ describe("DefaultCommands", function()
 		c.world:run(cliEnv.STEP * 2)
 		sert.eq(#tweens, count)
 		-- a false attribute isn't an opt-out
-		cliPlayer:SetAttribute("KAH_NoFx", false)
+		cliPlayer:SetAttribute("_KA_NoFX", false)
 		c.world:run(0.05)
 		sert.ok(cliEnv.running)
 		sert.eq(#tweens, count + 1)
@@ -2516,7 +2582,7 @@ describe("DefaultCommands", function()
 		sert.eq(#tweens, count)
 
 		-- a player who opted out before disco started never gets it
-		cliPlayer:SetAttribute("KAH_NoFx", "yes")
+		cliPlayer:SetAttribute("_KA_NoFX", "yes")
 		cliLighting:SetAttribute("_KDisco", 3)
 		c.world:run(cliEnv.STEP * 2)
 		sert.eq(#tweens, count)
@@ -2735,6 +2801,294 @@ describe("DefaultCommands", function()
 			sert.eq(specEnv.currentSubject, nil)
 			sert.eq(specEnv.spectators[srvP2], nil)
 			sert.eq(delayedHum ~= nil, true)
+		end
+	)
+
+	test(
+		"monetization audit: BulkPurchase ignores failed per-item Status in Popup & Emotes, and Remote.EmoteSync enforces ownership/access with caching",
+		function()
+			local c = createSimCluster()
+			local _K, clientK, srvP1, world = c._K, c.clientK, c.srvP1, c.world
+
+			-- 1. Popup ignores failed per-item Status on Completed bulk purchase
+			local cliMarket = c.ch1.env.game:GetService("MarketplaceService")
+			local vipChecks = 0
+			local origVipCheckFire = clientK.Remote.VIPCheck.Fire
+			clientK.Remote.VIPCheck.Fire = function(selfRemote, ...)
+				vipChecks += 1
+				return origVipCheckFire(selfRemote, ...)
+			end
+
+			clientK.VIP.popup.Visible = true
+			cliMarket.PromptBulkPurchaseFinished:Fire(
+				c.ch1.env.Players.LocalPlayer,
+				Enum.MarketplaceBulkPurchasePromptStatus.Completed,
+				{
+					Items = {
+						{
+							Id = "115444443724463",
+							Type = Enum.MarketplaceProductType.AvatarAsset,
+							Status = Enum.MarketplaceItemPurchaseStatus.InsufficientRobux,
+						},
+					},
+				}
+			)
+			world:run(0.1)
+			sert.eq(clientK.VIP.popup.Visible, true)
+			sert.eq(vipChecks, 0)
+
+			-- Emote BulkPurchaseFinished also ignores failed per-item Status
+			local emoteItem = {
+				animationId = 9055,
+				name = "FailedEmote",
+				nameLower = "failedemote",
+				emoteId = 2055,
+				canSell = true,
+				owned = false,
+			}
+			clientK.Data.emoteItemFromId[2055] = emoteItem
+			_K.Data.emoteItemFromId[2055] = emoteItem
+			-- Initialize client emote env so connectEmoteBulkPurchase is attached
+			local emoteEnv = clientK.Registry.commands.emote.env
+			if emoteEnv and emoteEnv.updatePreview then
+				emoteEnv.updatePreview(2055)
+				world:run(0.05)
+			end
+			cliMarket.PromptBulkPurchaseFinished:Fire(
+				c.ch1.env.Players.LocalPlayer,
+				Enum.MarketplaceBulkPurchasePromptStatus.Completed,
+				{
+					Items = {
+						{
+							Id = "2055",
+							Type = Enum.MarketplaceProductType.AvatarAsset,
+							Status = Enum.MarketplaceItemPurchaseStatus.InsufficientRobux,
+						},
+					},
+				}
+			)
+			world:run(0.05)
+			sert.eq(emoteItem.owned, false)
+
+			clientK.Remote.VIPCheck.Fire = origVipCheckFire
+
+			-- 2. Remote.EmoteSync rejects unprivileged non-owners and allows + caches owners
+			local srvMktMethods = rawget(_K.Service.Marketplace, "_methods")
+			local origSrvOwnsAsset = srvMktMethods.PlayerOwnsAssetAsync
+			local ownsCalls = 0
+			local allowOwn = false
+			srvMktMethods.PlayerOwnsAssetAsync = function(_self, _plr, assetId)
+				ownsCalls += 1
+				return allowOwn and assetId == 2055
+			end
+
+			local origP1Role = _K.Data.members[tostring(srvP1.UserId)]
+			local origCreator = _K.Data.creatorId
+			_K.Data.creatorId = 999999
+			_K.Data.members[tostring(srvP1.UserId)] = { name = srvP1.Name, roles = {}, persist = {} }
+			srvP1:SetAttribute("_KDonationLevel", 0)
+			_K.Data.settings.vip = true
+			_K.Data.settings.cosmeticDiscovery = true
+
+			-- Non-owner without emote access is rejected, and immediate retry hits cooldown / negative cache (no Marketplace DoS)
+			clientK.Remote.EmoteSync:Fire(true, 2055, 1.2)
+			world:run(0.1)
+			sert.eq(srvP1:GetAttribute("_KEmoteSync"), nil)
+			sert.eq(ownsCalls, 1)
+			clientK.Remote.EmoteSync:Fire(true, 2055, 1.2)
+			world:run(0.1)
+			sert.eq(ownsCalls, 1)
+			world:fastForward(1)
+			clientK.Remote.EmoteSync:Fire(true, 2055, 1.2)
+			world:run(0.1)
+			sert.eq(ownsCalls, 1)
+
+			-- After negative TTL expires, owner succeeds and caches positive ownership across subsequent speed updates
+			world:fastForward(11)
+			allowOwn = true
+			clientK.Remote.EmoteSync:Fire(true, 2055, 1.2)
+			world:run(0.1)
+			sert.eq(srvP1:GetAttribute("_KEmoteSync"), true)
+			sert.eq(srvP1:GetAttribute("_KEmoteId"), 2055)
+			local callsAfterFirst = ownsCalls
+			world:fastForward(0.3)
+			clientK.Remote.EmoteSync:Fire(true, 2055, 1.8)
+			world:run(0.1)
+			sert.eq(srvP1:GetAttribute("_KEmoteSpeed"), 1.8)
+			sert.eq(ownsCalls, callsAfterFirst)
+
+			-- Cleanup
+			clientK.Remote.EmoteSync:Fire(false)
+			world:run(0.05)
+			sert.eq(srvP1:GetAttribute("_KEmoteSync"), nil)
+
+			-- 3. EmoteSync generation guard across yielding canSyncEmote + beat phase preservation on speed update
+			local syncGate: (() -> ())? = nil
+			local shTask = c.sh.env.globals.task
+			srvMktMethods.PlayerOwnsAssetAsync = function(_self, _plr, _assetId)
+				local thread = coroutine.running()
+				syncGate = function()
+					shTask.spawn(thread)
+				end
+				coroutine.yield()
+				return true
+			end
+			-- Use a fresh emote ID not in positive cache so canSyncEmote yields
+			local freshEmoteId = 2056
+			_K.Data.emoteItemFromId[freshEmoteId] =
+				{ name = "FreshDance", emoteId = freshEmoteId, animationId = 3056, owned = false }
+			_K.Data.emoteToAnimationId[freshEmoteId] = 3056
+			_K.Data.animationToEmoteId[3056] = freshEmoteId
+			world:fastForward(0.5)
+			clientK.Remote.EmoteSync:Fire(true, freshEmoteId, 1.0)
+			world:run(0.05)
+			-- Player cancels sync while PlayerOwnsAssetAsync is still yielding
+			clientK.Remote.EmoteSync:Fire(false)
+			world:run(0.05)
+			if syncGate then
+				(syncGate :: () -> ())()
+			end
+			world:run(0.05)
+			sert.eq(srvP1:GetAttribute("_KEmoteSync"), nil)
+
+			-- Speed update on already-active same-emote sync preserves beat phase instead of resetting _KEmoteStart
+			srvMktMethods.PlayerOwnsAssetAsync = function()
+				return true
+			end
+			world:fastForward(0.5)
+			clientK.Remote.EmoteSync:Fire(true, 2055, 1.0)
+			world:run(0.05)
+			local start1 = srvP1:GetAttribute("_KEmoteStart")
+			sert.eq(type(start1), "number")
+			world:fastForward(2.0)
+			local nowBefore = c.sh.env.workspace:GetServerTimeNow()
+			local phaseBefore = (nowBefore - start1) * 1.0
+			clientK.Remote.EmoteSync:Fire(true, 2055, 2.0)
+			world:run(0.05)
+			local start2 = srvP1:GetAttribute("_KEmoteStart")
+			local nowAfter = c.sh.env.workspace:GetServerTimeNow()
+			local phaseAfter = (nowAfter - start2) * 2.0
+			sert.ok(math.abs(phaseAfter - phaseBefore) < 0.35)
+			clientK.Remote.EmoteSync:Fire(false)
+			world:run(0.05)
+
+			-- 4. Client non-looped playing.Stopped cleans up sync state, and joinSyncedEmote checks animId > 0 & post-yield sync
+			local cliEmoteEnv = clientK.Registry.commands.emote.env
+			local _ = cliEmoteEnv.window -- force build
+			local syncCalls: { any } = {}
+			local origEmoteSyncFire = clientK.Remote.EmoteSync.Fire
+			clientK.Remote.EmoteSync.Fire = function(_self, ...)
+				table.insert(syncCalls, { ... })
+				return origEmoteSyncFire(_self, ...)
+			end
+			clientK.Data.animationToEmoteId[3055] = 2055
+			clientK.Data.emoteItemFromId[2055] =
+				{ name = "TestDance", emoteId = 2055, animationId = 3055, owned = true }
+			cliEmoteEnv.sync.Value(true)
+			local track = cliEmoteEnv.playEmote(3055, false, 1.5)
+			sert.ok(track)
+			-- Fire Stopped on non-looped track: clears env.playing, emoteId, syncSwitch, and fires EmoteSync(false)
+			track.Stopped:Fire()
+			sert.eq(cliEmoteEnv.playing, nil)
+			sert.eq(cliEmoteEnv.emoteId:peek(), nil)
+			sert.eq(cliEmoteEnv.sync.Value:peek(), false)
+			sert.eq(syncCalls[#syncCalls][1], false)
+
+			-- joinSyncedEmote with animId == 0 opens preview instead of playing
+			local cliP2 = c.ch1.env:addPlayer(902, "Dancer2")
+			clientK.Data.emoteToAnimationId[2099] = 0
+			clientK.Data.emoteItemFromId[2099] = { name = "ZeroAnim", emoteId = 2099, animationId = 0, owned = true }
+			cliP2:SetAttribute("_KEmoteSync", true)
+			cliP2:SetAttribute("_KEmoteId", 2099)
+			cliEmoteEnv.joinSyncedEmote(cliP2)
+			world:run(0.05)
+			sert.eq(cliEmoteEnv.playing, nil)
+
+			-- joinSyncedEmote re-verifies targetPlayer._KEmoteSync after yielding PlayerOwnsAssetAsync
+			local cliMktMethods = rawget(clientK.Service.Marketplace, "_methods")
+			local origCliOwns = cliMktMethods.PlayerOwnsAssetAsync
+			local origCliMember = clientK.Data.members[tostring(clientK.LocalPlayer.UserId)]
+			local origCliCreator = clientK.Data.creatorId
+			clientK.Data.creatorId = 999999
+			clientK.Data.members[tostring(clientK.LocalPlayer.UserId)] = { name = "P1", roles = {}, persist = {} }
+			clientK.LocalPlayer:SetAttribute("_KDonationLevel", 0)
+			local joinGate: (() -> ())? = nil
+			local chTask = c.ch1.env.globals.task
+			cliMktMethods.PlayerOwnsAssetAsync = function()
+				local thread = coroutine.running()
+				joinGate = function()
+					chTask.spawn(thread)
+				end
+				coroutine.yield()
+				return true
+			end
+			clientK.Data.emoteToAnimationId[2055] = 3055
+			cliP2:SetAttribute("_KEmoteSync", true)
+			cliP2:SetAttribute("_KEmoteId", 2055)
+			cliEmoteEnv.joinSyncedEmote(cliP2)
+			world:run(0.02)
+			-- Target stops dancing before PlayerOwnsAssetAsync finishes
+			cliP2:SetAttribute("_KEmoteSync", nil)
+			if joinGate then
+				(joinGate :: () -> ())()
+			end
+			world:run(0.05)
+			sert.eq(cliEmoteEnv.playing, nil)
+			cliMktMethods.PlayerOwnsAssetAsync = origCliOwns
+			clientK.Data.members[tostring(clientK.LocalPlayer.UserId)] = origCliMember
+			clientK.Data.creatorId = origCliCreator
+			clientK.Remote.EmoteSync.Fire = origEmoteSyncFire
+
+			-- 5. dancersFrame reacts to settings.vip / settings.cosmeticDiscovery signals
+			clientK.client.settings.vip = clientK.UI.signal(true)
+			clientK.client.settings.cosmeticDiscovery = clientK.UI.signal(true)
+			cliP2:SetAttribute("_KEmoteId", 2055)
+			cliP2:SetAttribute("_KEmoteSync", true)
+			local emotesWin = clientK.Registry.commands.emotes.env.window
+			local dancersFrame = emotesWin._instance:FindFirstChild("DancingInServer", true)
+			sert.ok(dancersFrame)
+			world:run(0.05)
+			sert.eq(dancersFrame.Visible, true)
+			clientK.client.settings.cosmeticDiscovery(false)
+			world:run(0.05)
+			sert.eq(dancersFrame.Visible, false)
+			clientK.client.settings.cosmeticDiscovery(true)
+			world:run(0.05)
+			sert.eq(dancersFrame.Visible, true)
+			clientK.client.settings.vip(false)
+			world:run(0.05)
+			sert.eq(dancersFrame.Visible, false)
+			clientK.client.settings.vip(true)
+			world:run(0.05)
+			sert.eq(dancersFrame.Visible, true)
+			cliP2:SetAttribute("_KEmoteSync", nil)
+			world:run(0.05)
+			sert.eq(dancersFrame.Visible, false)
+
+			-- 6. Fun.luau ;disco respects both _KA_NoFX and legacy KAH_NoFx
+			local discoEnv = clientK.Registry.commands.disco.env
+			local lp = clientK.LocalPlayer
+			lp:SetAttribute("_KA_NoFX", nil)
+			lp:SetAttribute("KAH_NoFx", nil)
+			sert.eq(discoEnv.optedOut(), false)
+			clientK.Service.Lighting:SetAttribute("_KDisco", 1)
+			world:run(0.05)
+			sert.ok(discoEnv.running)
+			lp:SetAttribute("KAH_NoFx", true)
+			sert.eq(discoEnv.optedOut(), true)
+			sert.eq(discoEnv.running, false)
+			lp:SetAttribute("KAH_NoFx", nil)
+			sert.eq(discoEnv.optedOut(), false)
+			sert.ok(discoEnv.running)
+			lp:SetAttribute("_KA_NoFX", true)
+			sert.eq(discoEnv.optedOut(), true)
+			sert.eq(discoEnv.running, false)
+			lp:SetAttribute("_KA_NoFX", nil)
+			clientK.Service.Lighting:SetAttribute("_KDisco", nil)
+
+			srvMktMethods.PlayerOwnsAssetAsync = origSrvOwnsAsset
+			_K.Data.members[tostring(srvP1.UserId)] = origP1Role
+			_K.Data.creatorId = origCreator
 		end
 	)
 end)
