@@ -101,8 +101,10 @@ local _K = {
 	_addonTag = "Kohl's Admin Addon",
 }
 
--- Increase Z scratch buffer size to 4MB
-_K.Z.BUFFER = buffer.create(4 * 1024 ^ 2)
+-- Increase Z scratch buffer size to 4MB on the server for log serialization
+if _K.IsServer then
+	_K.Z.BUFFER = buffer.create(4 * 1024 ^ 2)
+end
 
 -- register creator
 task.spawn(function()
@@ -254,15 +256,15 @@ function _K.log(
 			local shouldSave = level == "COMMAND"
 				and _K.Data.settings.saveLogs
 				and (not from or _K.Data.settings.saveLogsForAllRoles or _K.Auth.hasRestrictedRole(from))
+			local isCrossServerLog = isGlobalLog or (shouldSave and not _K.Data.SEPARATE_DATASTORE)
+			local isOneWay = from
+				and if isCrossServerLog then _K.Chat.isOneWayCrossServer(from) else _K.Chat.isOneWayInServer(from)
 			local revealLater = false
-			local canChat = from ~= nil and _K.Chat.canUserChat(from)
-			-- liveText replaces the text for other admins while the 60s reveal delay is active (or permanently if the sender can't chat)
-			if liveText then
+			-- liveText replaces the text for other admins while the 60s reveal delay is active when multiple users can converse
+			if liveText and not isOneWay then
 				stored = table.clone(log)
 				stored[1] = liveText
-				if canChat then
-					revealLater = true
-				end
+				revealLater = true
 			end
 			if shouldSave and not revealLater then
 				_K.Data.queueLogSave(stored, isGlobalLog)
@@ -292,7 +294,7 @@ function _K.log(
 		_K.Hook.log:Fire(stored)
 		_K.removeExcessLogs()
 
-		if _K.IsClient and _K.client and _K.client.dashboard then
+		if _K.IsClient and _K.client and _K.client.dashboardReady ~= false and _K.client.dashboard then
 			_K.client.dashboard.Logs:updateList()
 		end
 	end)

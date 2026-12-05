@@ -310,10 +310,13 @@ Admins[creatorId] = 7
 local COOLDOWN = 60
 local CHAT_CACHE_TTL = 60
 local cooldowns: { [string]: number } = {}
+local reasonCache: { [number]: { raw: string, filtered: string, expiresAt: number } } = {}
 local userChatCache: { [number]: { ok: boolean, expires: number } } = {}
 local pairChatCache: { [string]: { ok: boolean, expires: number } } = {}
 local activeNotify: { fromId: number, text: string }? = nil
 local commandCooldownConsumed: { [thread]: boolean } = setmetatable({}, { __mode = "k" }) :: any
+local commandCooldownRejected: { [thread]: boolean } = setmetatable({}, { __mode = "k" }) :: any
+local commandFilteredText: { [thread]: string | false } = setmetatable({}, { __mode = "k" }) :: any
 local logMeta: {
 	[Log]: {
 		fromId: number,
@@ -333,6 +336,20 @@ local function markCommandCooldownConsumed()
 	end
 end
 
+local function markCommandCooldownRejected()
+	local co = coroutine.running()
+	if co and commandCooldownRejected[co] ~= nil then
+		commandCooldownRejected[co] = true
+	end
+end
+
+local function markCommandFilteredText(filtered: string)
+	local co = coroutine.running()
+	if co and commandFilteredText[co] ~= nil then
+		commandFilteredText[co] = filtered
+	end
+end
+
 local function clearChatCaches()
 	table.clear(userChatCache)
 	table.clear(pairChatCache)
@@ -346,20 +363,21 @@ local function truncateUtf8(str: string, maxCodepoints: number): string
 	return str
 end
 
-function f.cooldown(userId: number, key: string?, seconds: number?): boolean
+local function reserveCooldown(userId: number, key: string?, seconds: number?): (boolean, number?)
 	if userId <= 0 then
-		return true
+		return true, nil
 	end
 	local id = `{key or "text"}:{userId}`
 	local duration = seconds or COOLDOWN
 	local now = os.clock()
 	local last = cooldowns[id]
 	if last and now - last < duration then
+		markCommandCooldownRejected()
 		local player = services.Players:GetPlayerByUserId(userId) or f.Id2Plr(userId)
 		if player then
 			f.Error(`Wait {math.ceil(duration - (now - last))}s before using this again.`, player)
 		end
-		return false
+		return false, nil
 	end
 	cooldowns[id] = now
 	task.delay(duration, function()
@@ -367,7 +385,69 @@ function f.cooldown(userId: number, key: string?, seconds: number?): boolean
 			cooldowns[id] = nil
 		end
 	end)
+	return true, now
+end
+
+local function refundCooldown(userId: number, token: number?, key: string?)
+	if not token or userId <= 0 then
+		return
+	end
+	local id = `{key or "text"}:{userId}`
+	if cooldowns[id] == token then
+		cooldowns[id] = nil
+	end
+end
+
+local function isRestrictedAdmin(userId: number): boolean
+	if userId <= 0 or userId == creatorId then
+		return true
+	end
+	local explicitPower = math.abs(Admins[userId] or 0)
+	if explicitPower < 2 then
+		return false
+	end
+	if (Set.FreeAdmin or 0) >= explicitPower then
+		return false
+	end
+	local player = services.Players:GetPlayerByUserId(userId) or f.Id2Plr(userId)
+	if player and type(f.isVIPAdmin) == "function" then
+		local vipPower = f.isVIPAdmin(player)
+		if type(vipPower) == "number" and vipPower >= explicitPower then
+			return false
+		end
+	end
 	return true
+end
+
+local function isOneWayInServer(userId: number): boolean
+	if userId <= 0 or services.Run:IsStudio() then
+		return true
+	end
+	local players = if type(f.Players) == "function" then f.Players() else services.Players:GetPlayers()
+	local hasOther = false
+	for _, player in players do
+		if player and player.UserId ~= userId then
+			hasOther = true
+			break
+		end
+	end
+	if not hasOther then
+		return true
+	end
+	if not isRestrictedAdmin(userId) then
+		return false
+	end
+	for _, player in players do
+		if player and player.UserId ~= userId and f.getPower(player) >= 2 then
+			return false
+		end
+	end
+	return true
+end
+
+function f.cooldown(userId: number, key: string?, seconds: number?): boolean
+	local ok = reserveCooldown(userId, key, seconds)
+	return ok
 end
 
 local function canUserChat(userId: number): boolean
@@ -425,9 +505,6 @@ local function filterBroadcast(text: string, fromUserId: number): (boolean, stri
 	if fromUserId <= 0 then
 		return true, text
 	end
-	if not canUserChat(fromUserId) then
-		return false, nil
-	end
 	local ok1, result =
 		pcall(services.Text.FilterStringAsync, services.Text, text, fromUserId, Enum.TextFilterContext.PublicChat)
 	if not ok1 or not result then
@@ -463,9 +540,6 @@ local function getFilteredMessage(textObject: any, fromUserId: number): string
 	end
 	if fromUserId <= 0 then
 		return tostring(textObject)
-	end
-	if not canUserChat(fromUserId) then
-		return ""
 	end
 	local ok, message = pcall(textObject.GetNonChatStringForBroadcastAsync, textObject)
 	return if ok and type(message) == "string" then message else ""
@@ -525,20 +599,6 @@ function f.chatSend(
 
 	local fromId = if isServerSender then 0 else sender.UserId
 	local senderDisplay = if isServerSender then serverContext.DisplayName else sender.DisplayName
-	local filtered = text
-
-	if fromId > 0 then
-		if not canUserChat(fromId) then
-			f.Error("User cannot chat", sender)
-			return false, nil
-		end
-		local okFilter, result = filterBroadcast(text, fromId)
-		if not okFilter or not result then
-			f.Error("Message could not be filtered", sender)
-			return false, nil
-		end
-		filtered = result
-	end
 
 	local isBroadcast = targets == nil
 	local rawList: { Player } = if isBroadcast
@@ -565,20 +625,34 @@ function f.chatSend(
 		return false, nil
 	end
 
-	local needsCooldown = isBroadcast or reachesOther
-	local cooldownPassed = true
+	local needsCooldown = (isBroadcast or reachesOther) and not isOneWayInServer(fromId)
+	local cooldownToken: number? = nil
 	if fromId > 0 and needsCooldown then
-		cooldownPassed = f.cooldown(fromId)
-		if cooldownPassed then
-			markCommandCooldownConsumed()
-		else
+		local okCooldown
+		okCooldown, cooldownToken = reserveCooldown(fromId)
+		if not okCooldown then
 			return false, nil
 		end
-	elseif fromId <= 0 then
+	end
+
+	local filtered = text
+	if fromId > 0 then
+		local okFilter, result = filterBroadcast(text, fromId)
+		if not okFilter or not result then
+			refundCooldown(fromId, cooldownToken)
+			markCommandCooldownRejected()
+			f.Error("Message could not be filtered", sender)
+			return false, nil
+		end
+		filtered = result
+	end
+	markCommandFilteredText(filtered)
+
+	if fromId <= 0 or isBroadcast or reachesOther then
 		markCommandCooldownConsumed()
 	end
 
-	if kind == "notify" and isBroadcast and cooldownPassed then
+	if kind == "notify" and isBroadcast then
 		activeNotify = { fromId = fromId, text = filtered }
 	end
 
@@ -1924,9 +1998,6 @@ local extraFreeTextArgIndex = {
 	guiname = 2,
 	startergear = 2,
 	talk = 2,
-	ban = 2,
-	pban = 2,
-	tban = 3,
 }
 
 local function isGroupVIP(plr: Player): boolean
@@ -1997,6 +2068,7 @@ function f.Chatted(plr: any, msg: string, cmdbar: boolean?)
 	local safeCmdOnlyParts: { string } = {}
 	local needsRedaction = false
 	local hasPrivateCmd = false
+	local needsLogFilter = false
 	local success, _result = wrap(function()
 		if not server then
 			f.isReal(plr)
@@ -2085,7 +2157,11 @@ function f.Chatted(plr: any, msg: string, cmdbar: boolean?)
 					end
 					local co = coroutine.running()
 					local prevCooldownFlag = commandCooldownConsumed[co]
+					local prevRejectedFlag = commandCooldownRejected[co]
+					local prevFilteredText = commandFilteredText[co]
 					commandCooldownConsumed[co] = false
+					commandCooldownRejected[co] = false
+					commandFilteredText[co] = false
 					-- Prevents VIP and lower from using duplicate commands other than hat
 					local okExec, execErr: any = true, nil
 					if pow > 1 or v[1][1][1] == "hat" or not cmdCache[v[1][1][1]] then
@@ -2093,7 +2169,11 @@ function f.Chatted(plr: any, msg: string, cmdbar: boolean?)
 						okExec, execErr = pcall(v[1][5], plr, args)
 					end
 					local usedBroadcastCooldown = commandCooldownConsumed[co] == true
+					local rejectedByCooldown = commandCooldownRejected[co] == true
+					local filteredFreeText = commandFilteredText[co]
 					commandCooldownConsumed[co] = prevCooldownFlag
+					commandCooldownRejected[co] = prevRejectedFlag
+					commandFilteredText[co] = prevFilteredText
 					if not okExec then
 						error(execErr, 0)
 					end
@@ -2147,7 +2227,15 @@ function f.Chatted(plr: any, msg: string, cmdbar: boolean?)
 							table.insert(prefixTokens, "…")
 							local redactedCmd = table.concat(prefixTokens, " ")
 							table.insert(redactedLogParts, redactedCmd)
-							table.insert(fullLogParts, cleanMs)
+							if rejectedByCooldown then
+								table.insert(fullLogParts, redactedCmd)
+							elseif type(filteredFreeText) == "string" then
+								prefixTokens[#prefixTokens] = (filteredFreeText:gsub("\n", "\t"))
+								table.insert(fullLogParts, table.concat(prefixTokens, " "))
+							else
+								table.insert(fullLogParts, cleanMs)
+								needsLogFilter = true
+							end
 							if not server then
 								needsRedaction = true
 							end
@@ -2162,9 +2250,19 @@ function f.Chatted(plr: any, msg: string, cmdbar: boolean?)
 							table.insert(prefixTokens, "…")
 							local redactedCmd = table.concat(prefixTokens, " ")
 							table.insert(redactedLogParts, redactedCmd)
-							table.insert(fullLogParts, cleanMs)
-							if not server and not usedBroadcastCooldown then
-								needsRedaction = true
+							if rejectedByCooldown then
+								table.insert(fullLogParts, redactedCmd)
+							else
+								if type(filteredFreeText) == "string" then
+									prefixTokens[#prefixTokens] = (filteredFreeText:gsub("\n", "\t"))
+									table.insert(fullLogParts, table.concat(prefixTokens, " "))
+								else
+									table.insert(fullLogParts, cleanMs)
+									needsLogFilter = true
+								end
+								if not server and not usedBroadcastCooldown and not isOneWayInServer(plr.UserId) then
+									needsRedaction = true
+								end
 							end
 						else
 							local boundedTokens = { cmd }
@@ -2195,16 +2293,16 @@ function f.Chatted(plr: any, msg: string, cmdbar: boolean?)
 					string.format("INVALID PERMISSIONS FOR:\t%s\tRESTRICTED TO:\t%s", cmd, f.getTitle(v[1][3])),
 					plr
 				)
-				if v[1][3] == 1 and Set.AdminCredit and not server then
+				if v[1][3] == 1 and not server then
 					task.delay(1, function()
 						if not plr or not plr.Parent then
 							return
 						end
-						local items = { { Type = Enum.MarketplaceProductType.AvatarAsset, Id = "88978146769822" } }
+						local items = { { Type = Enum.MarketplaceProductType.AvatarAsset, Id = "130880915606069" } }
 						local okPrompt =
 							pcall(services.Marketplace.PromptBulkPurchase, services.Marketplace, plr, items, {})
 						if not okPrompt then
-							pcall(services.Marketplace.PromptPurchase, services.Marketplace, plr, 88978146769822)
+							pcall(services.Marketplace.PromptPurchase, services.Marketplace, plr, 130880915606069)
 						end
 					end)
 				end
@@ -2220,26 +2318,26 @@ function f.Chatted(plr: any, msg: string, cmdbar: boolean?)
 		local rawFull = table.concat(fullLogParts, " ")
 		local rawRedacted = table.concat(redactedLogParts, " ")
 		local safeFallback = table.concat(safeCmdOnlyParts, " ")
-		local filteredFull = safeFallback
+		local filteredFull = rawFull
 		local filteredRedacted = rawRedacted
-		if server then
-			filteredFull = rawFull
-		else
-			local okFilter, res = filterBroadcast(rawFull, plr.UserId)
-			if okFilter and res then
-				filteredFull = res
-				if rawRedacted ~= "" then
-					local okRedacted, resRedacted = filterBroadcast(rawRedacted, plr.UserId)
-					if okRedacted and resRedacted then
-						filteredRedacted = resRedacted
-					else
-						filteredRedacted = safeFallback
-						needsRedaction = false
-					end
+		if not server and needsLogFilter then
+			local canFilter = true
+			local logToken: number? = nil
+			if not isOneWayInServer(plr.UserId) then
+				canFilter, logToken = reserveCooldown(plr.UserId)
+			end
+			if canFilter then
+				local okFilter, res = filterBroadcast(rawFull, plr.UserId)
+				if okFilter and res then
+					filteredFull = res
+				else
+					refundCooldown(plr.UserId, logToken)
+					filteredFull = safeFallback
+					filteredRedacted = safeFallback
+					needsRedaction = false
 				end
 			else
-				filteredFull = safeFallback
-				filteredRedacted = safeFallback
+				filteredFull = rawRedacted
 				needsRedaction = false
 			end
 		end
@@ -2522,6 +2620,7 @@ local playerRemovingConn = services.Players.PlayerRemoving:Connect(function(plr)
 		KRefresh[plr] = nil
 	end
 	userChatCache[plr.UserId] = nil
+	reasonCache[plr.UserId] = nil
 end)
 for _, player in f.Players() do
 	if player:IsA("Player") then
@@ -2633,7 +2732,7 @@ function ServerEvent(plr: Player, event, arguments, uID)
 						if clean == Set.Prefix then
 							continue
 						end
-						if not f.cooldown(plr.UserId) then
+						if not isOneWayInServer(plr.UserId) and not f.cooldown(plr.UserId) then
 							continue
 						end
 					end
@@ -2642,7 +2741,7 @@ function ServerEvent(plr: Player, event, arguments, uID)
 			end
 		else
 			local nextPrefix = StudioSet.Prefix
-			if nextPrefix ~= Set.Prefix and not f.cooldown(plr.UserId) then
+			if nextPrefix ~= Set.Prefix and not isOneWayInServer(plr.UserId) and not f.cooldown(plr.UserId) then
 				nextPrefix = Set.Prefix
 			end
 			Set = {}
@@ -2696,6 +2795,8 @@ function ServerEvent(plr: Player, event, arguments, uID)
 		end
 	elseif event == "KVIPCheck" then
 		local value = if f.Has(plr, 130880915606069)
+				or f.Has(plr, 110019084552349)
+				or f.Has(plr, 115444443724463)
 			then 4
 			elseif f.Has(plr, 115403290087767) then 3
 			elseif f.Has(plr, 88978146769822) then 2
@@ -3533,12 +3634,35 @@ function LoadCommands()
 		if type(args[2]) == "string" and args[2] ~= "" then
 			if fromId <= 0 then
 				reason = args[2]
+				markCommandFilteredText(reason)
 				markCommandCooldownConsumed()
-			elseif canUserChat(fromId) then
-				local okFilter, filtered = filterBroadcast(args[2], fromId)
-				if okFilter and filtered and f.cooldown(fromId) then
-					reason = filtered
+			else
+				local cached = reasonCache[fromId]
+				if cached and cached.raw == args[2] and os.clock() < cached.expiresAt then
+					reason = cached.filtered
+					markCommandFilteredText(reason)
 					markCommandCooldownConsumed()
+				else
+					local okCooldown, token: number? = true, nil
+					if not isOneWayInServer(fromId) then
+						okCooldown, token = reserveCooldown(fromId)
+					end
+					if okCooldown then
+						local okFilter, filtered = filterBroadcast(args[2], fromId)
+						if okFilter and filtered then
+							reason = filtered
+							reasonCache[fromId] = {
+								raw = args[2],
+								filtered = filtered,
+								expiresAt = os.clock() + COOLDOWN,
+							}
+							markCommandFilteredText(filtered)
+							markCommandCooldownConsumed()
+						else
+							refundCooldown(fromId, token)
+							markCommandCooldownRejected()
+						end
+					end
 				end
 			end
 		end
@@ -4206,14 +4330,22 @@ function LoadCommands()
 				return
 			end
 			local fromId = if pl == serverContext then 0 else pl.UserId
-			if not canUserChat(fromId) or not f.cooldown(fromId) then
-				return
+			local token: number? = nil
+			if not isOneWayInServer(fromId) then
+				local okCooldown
+				okCooldown, token = reserveCooldown(fromId)
+				if not okCooldown then
+					return
+				end
 			end
 			local okFilter, filtered = filterBroadcast(args[2], fromId)
 			if not okFilter or not filtered then
+				refundCooldown(fromId, token)
+				markCommandCooldownRejected()
 				f.Error("Message could not be filtered", pl)
 				return
 			end
+			markCommandFilteredText(filtered)
 			markCommandCooldownConsumed()
 			for i, plr in args[1] do
 				if plr and plr.Character and FindChild(plr.Character, "Humanoid") and f.Auth(pl, plr) then
@@ -4539,15 +4671,23 @@ function LoadCommands()
 							if v:IsA("StringValue") then
 								if not filtered then
 									local fromId = if pl == serverContext then 0 else pl.UserId
-									if not canUserChat(fromId) or not f.cooldown(fromId) then
-										return
+									local token: number? = nil
+									if not isOneWayInServer(fromId) then
+										local okCooldown
+										okCooldown, token = reserveCooldown(fromId)
+										if not okCooldown then
+											return
+										end
 									end
 									local okFilter, res = filterBroadcast(args[3], fromId)
 									if not okFilter or not res then
+										refundCooldown(fromId, token)
+										markCommandCooldownRejected()
 										f.Error("Message could not be filtered", pl)
 										return
 									end
 									filtered = res
+									markCommandFilteredText(res)
 									markCommandCooldownConsumed()
 								end
 								v.Value = filtered
@@ -6812,6 +6952,7 @@ if testHookBox and (isHeadlessSert or services.Run:IsStudio()) then
 		clearChatCaches = clearChatCaches,
 		clearCooldowns = function()
 			table.clear(cooldowns)
+			table.clear(reasonCache)
 			table.clear(chattedCache)
 			table.clear(CommandCooldown)
 		end,

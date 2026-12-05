@@ -3,8 +3,10 @@
 	to the admin UI of each recipient, as text the server filtered for broadcast.
 	https://create.roblox.com/docs/chat/guidelines
 
-	The sender must be allowed to chat, TextService filters the text for broadcast, and user-authored text that
-	reaches other players is rate limited to one submission every 60 seconds per sender across a shared cooldown.
+	TextService filters all user-authored text for broadcast. Multi-user text surfaces enforce a shared 60-second
+	per-sender cooldown before calling TextService:FilterStringAsync (matching Roblox's temporary text limits guidance),
+	while one-way developer-set text (Studio, solo servers, or a sole restricted admin/creator with no other text-capable
+	players) and identical cached moderation reasons avoid unnecessary lockouts.
 	Nothing goes through TextChannels: with platform-integrated chat, scripts can't send or read chat text.
 	https://create.roblox.com/docs/chat/platform-integrated-chat
 ]]
@@ -15,26 +17,75 @@ local RunService = game:GetService("RunService")
 local TextChatService = game:GetService("TextChatService")
 
 local Auth = require(script.Parent:WaitForChild("Auth"))
+local Data = require(script.Parent.Data:WaitForChild("Defaults"))
+local Hook = require(script.Parent:WaitForChild("Hook"))
+local Registry = require(script.Parent:WaitForChild("Registry"))
 local Util = require(script.Parent:WaitForChild("Util"))
 local Remote = Util.Remote
 
 local COOLDOWN = 60
+local FREE_TEXT_TYPES = {
+	string = true,
+	strings = true,
+	rawString = true,
+	rawStrings = true,
+	chatString = true,
+	stringGreedy = true,
+}
 
 --- @class Chat
 local Chat = {
 	COOLDOWN = COOLDOWN,
 }
 
-local cooldowns = {}
+local cooldowns: { [string]: number } = {}
+local reasonCache: { [number]: { raw: string, filtered: string, expiresAt: number } } = {}
 
---- Rate limits user-editable text shown to other users, returns a message while cooling down
-function Chat.cooldown(userId: number, key: string?, seconds: number?): string?
+local freeTextCommandsCache: { any }? = nil
+
+local function getFreeTextCommands(): { any }
+	if freeTextCommandsCache then
+		return freeTextCommandsCache
+	end
+	local list = {}
+	for _, command in Registry.commandsList do
+		-- `time` parses HH:MM:SS numbers and never displays user text
+		if command.name == "time" or type(command.args) ~= "table" then
+			continue
+		end
+		for _, arg in command.args do
+			local argType = arg and arg.type
+			if type(argType) == "string" then
+				local typeDef = Registry.types[argType]
+				if (typeDef and typeDef.freeText) or FREE_TEXT_TYPES[argType] then
+					table.insert(list, command)
+					break
+				end
+			end
+		end
+	end
+	freeTextCommandsCache = list
+	return list
+end
+
+local _ = Hook.commandRegistered:Connect(function()
+	freeTextCommandsCache = nil
+end)
+
+if RunService:IsServer() then
+	local _ = Players.PlayerRemoving:Connect(function(player)
+		reasonCache[player.UserId] = nil
+	end)
+end
+
+--- Reserves a rate-limit slot before filtering; returns `(errorMessage, nil)` on cooldown or `(nil, token)` on success
+function Chat.reserveCooldown(userId: number, key: string?, seconds: number?): (string?, number?)
 	local id = `{key or "text"}:{userId}`
 	local duration = seconds or COOLDOWN
 	local now = os.clock()
 	local last = cooldowns[id]
 	if last and now - last < duration then
-		return `Wait {math.ceil(duration - (now - last))}s before using this again.`
+		return `Wait {math.ceil(duration - (now - last))}s before using this again.`, nil
 	end
 	cooldowns[id] = now
 	task.delay(duration, function()
@@ -42,7 +93,24 @@ function Chat.cooldown(userId: number, key: string?, seconds: number?): string?
 			cooldowns[id] = nil
 		end
 	end)
-	return nil
+	return nil, now
+end
+
+--- Refunds a reserved cooldown token when filtering fails before any text is displayed
+function Chat.refundCooldown(userId: number, token: number?, key: string?)
+	if not token then
+		return
+	end
+	local id = `{key or "text"}:{userId}`
+	if cooldowns[id] == token then
+		cooldowns[id] = nil
+	end
+end
+
+--- Rate limits user-editable text shown to other users, returns a message while cooling down
+function Chat.cooldown(userId: number, key: string?, seconds: number?): string?
+	local err = Chat.reserveCooldown(userId, key, seconds)
+	return err
 end
 
 --- Lists the prefixes that can start a chat command alias: single characters that aren't letters, digits or spaces
@@ -81,12 +149,216 @@ end
 
 Chat.canUsersChat = canUsersChat
 
---- Gates user text shown to everyone behind a chat check and the shared 60s text cooldown
-function Chat.limitBroadcast(userId: number, _roleError: string?): string?
-	if not canUserChat(userId) then
-		return "User cannot chat"
+local function roleCanSendFreeText(roleId: string): boolean
+	local resolved = Auth.resolveRoleId(roleId, true)
+	local roles = Data.roles or Data.defaultRoles
+	local role = resolved and roles and roles[resolved]
+	if not role then
+		return false
 	end
-	return Chat.cooldown(userId)
+	if role.permissions and (role.permissions.admin or role.permissions.settings) then
+		return true
+	end
+	if #Registry.commandsList == 0 then
+		return role.permissions ~= nil
+			and (role.permissions.targetOthers == true or role.permissions.serverlogs == true)
+	end
+	for _, command in getFreeTextCommands() do
+		if Auth.roleCanUseCommand(resolved :: string, command) then
+			return true
+		end
+	end
+	return false
+end
+
+--- Returns true when `userId` can run any free-text command or edit settings
+function Chat.canSendFreeText(userId: number): boolean
+	if userId == Data.creatorId or Auth.hasPermission(userId, "admin") or Auth.hasPermission(userId, "settings") then
+		return true
+	end
+	if #Registry.commandsList == 0 then
+		return Auth.hasRestrictedRole(userId)
+			or Auth.hasPermission(userId, "targetOthers")
+			or Auth.hasPermission(userId, "serverlogs")
+	end
+	for _, command in getFreeTextCommands() do
+		if Auth.hasCommand(userId, command) then
+			return true
+		end
+	end
+	return false
+end
+
+--- Returns true when server-local text from `userId` cannot form a two-way conversation (Studio, solo server, or sole restricted admin/creator)
+function Chat.isOneWayInServer(userId: number): boolean
+	if RunService:IsStudio() then
+		return true
+	end
+	local hasOther = false
+	for _, player in Players:GetPlayers() do
+		if player.UserId ~= userId then
+			hasOther = true
+			break
+		end
+	end
+	if not hasOther then
+		return true
+	end
+	if not Auth.hasRestrictedRole(userId) then
+		return false
+	end
+	for _, player in Players:GetPlayers() do
+		if player.UserId ~= userId and Chat.canSendFreeText(player.UserId) then
+			return false
+		end
+	end
+	return true
+end
+
+--- Returns true when cross-server text from `userId` is strictly one-way (Studio, or sole Creator with no other text-capable roles configured)
+function Chat.isOneWayCrossServer(userId: number): boolean
+	if RunService:IsStudio() then
+		return true
+	end
+	if userId ~= Data.creatorId then
+		return false
+	end
+	if not Data.SEPARATE_DATASTORE and Data.canSave == nil then
+		return false
+	end
+	if roleCanSendFreeText("everyone") then
+		return false
+	end
+	if Data.settings.vip and roleCanSendFreeText("vip") then
+		return false
+	end
+	if type(Data.settings.freeAdmin) == "table" then
+		for _, roleId in Data.settings.freeAdmin :: { string } do
+			if roleCanSendFreeText(roleId) then
+				return false
+			end
+		end
+	end
+	if type(Data.friendRoles) == "table" then
+		for _, roleId in Data.friendRoles :: { string } do
+			if roleCanSendFreeText(roleId) then
+				return false
+			end
+		end
+	end
+	for _, source in { Data.async.asset, Data.async.gamepass, Data.async.subscription } do
+		for _, roleIds in source do
+			if type(roleIds) == "table" then
+				for _, roleId in roleIds do
+					if roleCanSendFreeText(roleId) then
+						return false
+					end
+				end
+			end
+		end
+	end
+	for _, rules in Data.async.group do
+		if type(rules) == "table" then
+			for _, rule in if type(rules.roles) == "table" then { rules } else rules do
+				if type(rule) == "table" and type(rule.roles) == "table" then
+					for _, roleId in rule.roles do
+						if roleCanSendFreeText(roleId) then
+							return false
+						end
+					end
+				end
+			end
+		end
+	end
+	local creatorKey = tostring(userId)
+	for key, member in Data.members do
+		if key ~= creatorKey and type(member) == "table" and type(member.roles) == "table" then
+			for _, roleId in member.roles do
+				if roleCanSendFreeText(roleId) then
+					return false
+				end
+			end
+		end
+	end
+	for _, player in Players:GetPlayers() do
+		if player.UserId ~= userId and Chat.canSendFreeText(player.UserId) then
+			return false
+		end
+	end
+	return true
+end
+
+--- Filters one or more strings for broadcast in a single TextService:FilterStringAsync call
+function Chat.filterBatch(userId: number, texts: { string }): (boolean, { string } | string)
+	if #texts == 0 then
+		return true, {}
+	end
+	if #texts == 1 then
+		local ok, filterResult = Util.String.filterResult(texts[1], userId, Enum.TextFilterContext.PublicChat)
+		if not ok then
+			return false, "Message could not be filtered"
+		end
+		local okBroadcast, filtered =
+			pcall((filterResult :: TextFilterResult).GetNonChatStringForBroadcastAsync, filterResult)
+		if not okBroadcast or type(filtered) ~= "string" then
+			return false, "Message could not be filtered"
+		end
+		return true, { filtered }
+	end
+
+	local sanitized = table.create(#texts)
+	for i, item in texts do
+		sanitized[i] = string.gsub(item, "[\r\n]+", " ")
+	end
+	local ok, filterResult =
+		Util.String.filterResult(table.concat(sanitized, "\n"), userId, Enum.TextFilterContext.PublicChat)
+	if not ok then
+		return false, "Message could not be filtered"
+	end
+	local okBroadcast, filtered =
+		pcall((filterResult :: TextFilterResult).GetNonChatStringForBroadcastAsync, filterResult)
+	if not okBroadcast or type(filtered) ~= "string" then
+		return false, "Message could not be filtered"
+	end
+
+	local parts = string.split(filtered, "\n")
+	if #parts == #texts then
+		return true, parts
+	end
+
+	-- fail closed without extra FilterStringAsync calls if the filter altered line boundaries
+	local fallback = table.create(#texts)
+	for i, item in sanitized do
+		fallback[i] = string.rep("#", math.max(1, utf8.len(item) or #item))
+	end
+	return true, fallback
+end
+
+--- Gates user text shown to everyone behind the shared 60s cooldown when multi-user conversation is possible
+function Chat.limitBroadcast(userId: number, _roleError: string?, crossServer: boolean?): (string?, number?)
+	local isOneWay = if crossServer == false then Chat.isOneWayInServer(userId) else Chat.isOneWayCrossServer(userId)
+	if isOneWay then
+		return nil, nil
+	end
+	return Chat.reserveCooldown(userId)
+end
+
+--- Reserves the shared broadcast cooldown (if needed), filters texts in one batch, and refunds cooldown on failure
+function Chat.filterBroadcast(
+	userId: number,
+	texts: { string },
+	crossServer: boolean?
+): (boolean, { string } | string, number?)
+	local err, token = Chat.limitBroadcast(userId, nil, crossServer)
+	if err then
+		return false, err, nil
+	end
+	local ok, result = Chat.filterBatch(userId, texts)
+	if not ok then
+		Chat.refundCooldown(userId, token)
+		return false, result, nil
+	end
+	return true, result, token
 end
 
 -- rich text tags that may be restored in filtered text
@@ -228,10 +500,10 @@ if RunService:IsServer() then
 		Sends a message of `kind` to everyone in the server, or only to `targets`, through Remote.ChatSystem to the
 		admin UI. Returns the message id and, after a nil error, the players it reached; or nil and an error message.
 
-		The sender must be allowed to chat and the text is filtered for broadcast. Messages that reach other players
-		are rate limited to one submission every 60 seconds per sender across the shared cooldown.
+		Multi-user messages reserve the shared 60s cooldown before calling TextService:FilterStringAsync (refunding on
+		service error), while one-way developer-set messages still filter without the 60s lockout.
 
-		Global messages were rate limited and filtered in their origin server, so here they are delivered directly.
+		Global and pre-filtered messages were already rate limited and filtered, so here they are delivered directly.
 	]=]
 	function Chat.send(
 		context: any,
@@ -242,7 +514,7 @@ if RunService:IsServer() then
 	): (string?, string?, { Player }?)
 		local recipients = targets or Players:GetPlayers()
 		local from, escaped
-		if context.global then
+		if context.global or context.preFiltered then
 			from = context.from
 			escaped = Util.String.escapeRichText(text)
 		else
@@ -251,18 +523,6 @@ if RunService:IsServer() then
 				return nil, "Message commands must be run by a player in this server."
 			end
 			from = sender.UserId
-			if not canUserChat(from) then
-				return nil, "User cannot chat"
-			end
-			local ok, filterResult = Util.String.filterResult(text, from, Enum.TextFilterContext.PublicChat)
-			if not ok then
-				return nil, "Message could not be filtered"
-			end
-			local filterResultTyped = filterResult :: TextFilterResult
-			local okBroadcast, filtered = pcall(filterResultTyped.GetNonChatStringForBroadcastAsync, filterResultTyped)
-			if not okBroadcast or type(filtered) ~= "string" then
-				return nil, "Message could not be filtered"
-			end
 
 			local reachesOther = false
 			for _, player in recipients do
@@ -272,12 +532,21 @@ if RunService:IsServer() then
 				end
 			end
 
-			if reachesOther then
-				local err = Chat.cooldown(from)
+			local token: number? = nil
+			if reachesOther and not Chat.isOneWayInServer(from) then
+				local err
+				err, token = Chat.reserveCooldown(from)
 				if err then
 					return nil, err
 				end
 			end
+
+			local okFilter, filteredList = Chat.filterBatch(from, { text })
+			if not okFilter then
+				Chat.refundCooldown(from, token)
+				return nil, "Message could not be filtered"
+			end
+			local filtered = (filteredList :: { string })[1]
 
 			escaped = Util.String.escapeRichText(filtered)
 			for _, arg in context.args or {} do
@@ -304,21 +573,46 @@ if RunService:IsServer() then
 
 	--[=[
 		Filters and rate limits a free-text reason (ban, kick, shutdown) that other users see.
-		Returns the filtered reason, or nil and notifies the player while cooling down.
+		Reuses a cached filtered reason for identical repeated reasons within the cooldown window (0 extra
+		FilterStringAsync calls), reserves cooldown before filtering when multi-user conversation is possible,
+		and returns the filtered reason or nil (notifying the player while cooling down).
 	]=]
-	function Chat.limitReason(userId: number, reason: string?): string?
-		if not reason or not canUserChat(userId) then
+	function Chat.limitReason(userId: number, reason: string?, crossServer: boolean?): string?
+		if type(reason) ~= "string" or reason == "" then
 			return nil
 		end
-		local err = Chat.cooldown(userId)
-		if not err then
-			return Util.String.filterForBroadcast(reason, userId)
+		local now = os.clock()
+		local cached = reasonCache[userId]
+		if cached and now < cached.expiresAt and cached.raw == reason then
+			return cached.filtered
 		end
-		local player = Players:GetPlayerByUserId(userId)
-		if player then
-			Remote.Notify:Fire(player, { Text = `<b>Reason removed:</b> {err}` })
+
+		local isOneWay = if crossServer then Chat.isOneWayCrossServer(userId) else Chat.isOneWayInServer(userId)
+		local token: number? = nil
+		if not isOneWay then
+			local err
+			err, token = Chat.reserveCooldown(userId)
+			if err then
+				local player = Players:GetPlayerByUserId(userId)
+				if player then
+					Remote.Notify:Fire(player, { Text = `<b>Reason removed:</b> {err}` })
+				end
+				return nil
+			end
 		end
-		return nil
+
+		local ok, filteredList = Chat.filterBatch(userId, { reason })
+		if not ok then
+			Chat.refundCooldown(userId, token)
+			return nil
+		end
+		local filtered = (filteredList :: { string })[1]
+		reasonCache[userId] = {
+			raw = reason,
+			filtered = filtered,
+			expiresAt = os.clock() + COOLDOWN,
+		}
+		return filtered
 	end
 else
 	local handlers = {}

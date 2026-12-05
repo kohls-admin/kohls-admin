@@ -14,14 +14,28 @@ local buildCharacter = CommandHarness.buildCharacter
 local createSimCluster = CommandHarness.createSimCluster
 local clusteringUtf8 = CommandHarness.clusteringUtf8
 
+local function mockBroadcastFilter(c: any, fn: (string) -> string)
+	local textMethods = rawget(c.sh.env.game:GetService("TextService"), "_methods")
+	textMethods.FilterStringAsync = function(_self, text: string)
+		local out = fn(text)
+		return {
+			GetNonChatStringForBroadcastAsync = function()
+				return out
+			end,
+			GetNonChatStringForUserAsync = function()
+				return out
+			end,
+		}
+	end
+end
+
 describe("DefaultCommands", function()
 	describe("Process · SuperAdmin ;global", function()
 		test(";global doesn't publish the raw token of a skipped optional argument", function()
 			local c = createSimCluster(nil, true)
-			local _K = c._K
-			_K.Util.String.filterForBroadcast = function()
+			mockBroadcastFilter(c, function()
 				return "Filtered"
-			end
+			end)
 			local published = {}
 			c._K.Data.subscribeTopic("global", function(message)
 				table.insert(published, message.Data[2])
@@ -45,9 +59,9 @@ describe("DefaultCommands", function()
 			local c = createSimCluster(nil, true)
 			local _K = c._K
 			local filterResult
-			_K.Util.String.filterForBroadcast = function(text)
+			mockBroadcastFilter(c, function(text)
 				return filterResult or text
-			end
+			end)
 			local published = {}
 			c._K.Data.subscribeTopic("global", function(message)
 				table.insert(published, message.Data[2])
@@ -189,9 +203,9 @@ describe("DefaultCommands", function()
 			local c = createSimCluster(nil, true)
 			local _K = c._K
 			local filterResult
-			_K.Util.String.filterForBroadcast = function(text)
+			mockBroadcastFilter(c, function(text)
 				return filterResult or text
-			end
+			end)
 			local published = {}
 			c._K.Data.subscribeTopic("global", function(message)
 				table.insert(published, message.Data[2])
@@ -239,9 +253,9 @@ describe("DefaultCommands", function()
 			-- in Roblox a combining mark after the opening quote joins its grapheme, so the quote isn't read as one
 			c = createSimCluster({ utf8 = clusteringUtf8() }, true)
 			filterResult = '\u{301}x"q" ;gravity 33 ;m z'
-			c._K.Util.String.filterForBroadcast = function()
+			mockBroadcastFilter(c, function()
 				return filterResult
-			end
+			end)
 			table.clear(published)
 			c._K.Data.subscribeTopic("global", function(message)
 				table.insert(published, message.Data[2])
@@ -325,9 +339,9 @@ describe("DefaultCommands", function()
 			local c = createSimCluster(nil, true)
 			local _K = c._K
 			local filterResult
-			_K.Util.String.filterForBroadcast = function(text)
+			mockBroadcastFilter(c, function(text)
 				return filterResult or text
-			end
+			end)
 			local published = {}
 			c._K.Data.subscribeTopic("global", function(message)
 				table.insert(published, message.Data[2])
@@ -375,9 +389,9 @@ describe("DefaultCommands", function()
 				local c = createSimCluster({ utf8 = clusteringUtf8() }, true)
 				local _K = c._K
 				local filterResult
-				_K.Util.String.filterForBroadcast = function(text)
+				mockBroadcastFilter(c, function(text)
 					return filterResult or text
-				end
+				end)
 				local published = {}
 				c._K.Data.subscribeTopic("global", function(message)
 					table.insert(published, message.Data[2])
@@ -428,7 +442,8 @@ describe("DefaultCommands", function()
 				c.world:run(0.5)
 				sert.eq(_K.Data.savedSettings.announcement[1], "Hello world")
 
-				-- filtered text that starts with a combining mark is still refused, after the cooldown it spends
+				-- filtered text that starts with a combining mark is still refused, after the cooldown it spends (multi-admin server)
+				_K.Auth.userRoleAdd(c.srvP2.UserId, "admin")
 				filterResult = '\u{301}x"q" ;gravity 33 ;m z'
 				local gravity = c.sh.env.workspace.Gravity
 				c.world:fastForward(61)
@@ -647,17 +662,26 @@ describe("DefaultCommands", function()
 	)
 
 	test(
-		"SuperAdmin and Administration PIC compliance enforces unconditional shared 60s cooldown, allows predefined titles, and preserves moderation actions when sender cannot chat",
+		"SuperAdmin and Administration PIC compliance enforces multi-admin 60s cooldown before filtering, caches identical reasons, allows predefined titles, and works when sender cannot chat",
 		function()
 			local c = createSimCluster(nil, true)
 			local _K, srvP1, srvP2 = c._K, c.srvP1, c.srvP2
 			local srvP3 = c.sh.env:addPlayer(3, "RestrictedPlr")
 			buildCharacter(c.sh.env, srvP3)
+			-- Add a 2nd admin so multi-admin 60s cooldown is active
+			_K.Auth.userRoleAdd(srvP3.UserId, "admin")
 
 			local tcs = c.sh.env.game:GetService("TextChatService")
 			local tcMethods = rawget(tcs, "_methods")
 			local origCanUserChat = tcMethods.CanUserChatAsync
 			local origCanUsersChat = tcMethods.CanUsersChatAsync
+			local textMethods = rawget(c.sh.env.game:GetService("TextService"), "_methods")
+			local origFilter = textMethods.FilterStringAsync
+			local filterCalls = 0
+			textMethods.FilterStringAsync = function(...)
+				filterCalls += 1
+				return origFilter(...)
+			end
 
 			-- 1. ;time marks its Time argument redactLog = false
 			local timeArg = { rawArg = "14:30", parsedArgs = { "14:30" }, rawType = { freeText = true } }
@@ -723,33 +747,46 @@ describe("DefaultCommands", function()
 			c.world:run(0.05)
 			sert.eq(string.lower(srvP2.Character:FindFirstChild("_K_Title").Title.Text), "vip")
 
-			-- 4. ban, kick, and shutdown still execute with reason stripped when CanUserChatAsync is false
+			-- 4. ban, kick, and shutdown preserve filtered reasons even when CanUserChatAsync is false, and reuse identical cached reasons with 0 extra filter calls
+			c.world:fastForward(61)
+			local callsBeforeBan = filterCalls
 			srvP2._props._kicked = nil
-			c.runSrv(";ban TargetPlr 0 ShouldStripReason")
+			c.runSrv(";ban TargetPlr 0 RepeatedReason")
 			sert.eq(_K.Data.bans["2"] ~= nil, true)
-			sert.eq(_K.Data.bans["2"][2], nil)
-			sert.eq(srvP2._props._kicked, "No reason.")
+			sert.eq(_K.Data.bans["2"][2], "RepeatedReason")
+			sert.eq(srvP2._props._kicked, "RepeatedReason")
+			sert.eq(filterCalls, callsBeforeBan + 1)
 			_K.Data.bans["2"] = nil
 
+			-- Identical reason within 60s hits reasonCache with 0 extra FilterStringAsync calls
 			srvP2._props._kicked = nil
-			c.runSrv(";kick TargetPlr ShouldAlsoStrip")
-			sert.eq(srvP2._props._kicked, true) -- nil reason passed to Kick
+			c.runSrv(";kick TargetPlr RepeatedReason")
+			sert.eq(srvP2._props._kicked, "RepeatedReason")
+			sert.eq(filterCalls, callsBeforeBan + 1)
 
+			-- Different reason within 60s strips reason BEFORE filtering (0 extra FilterStringAsync calls)
 			srvP2._props._kicked = nil
 			srvP3._props._kicked = nil
-			_K.Registry.commands.shutdown.run({ _K = _K, from = 1, fromPlayer = srvP1, args = {} }, nil, "MutedReason")
+			_K.Registry.commands.shutdown.run(
+				{ _K = _K, from = 1, fromPlayer = srvP1, args = {} },
+				nil,
+				"DifferentReason"
+			)
 			sert.eq(string.find(tostring(srvP2._props._kicked), "Reason:", 1, true), nil)
+			sert.eq(filterCalls, callsBeforeBan + 1)
 
-			-- 5. On shared cooldown, kick strips reason for ALL targets (even chat-allowed peers)
+			-- 5. On shared cooldown, kick strips different reason for ALL targets (even chat-allowed peers) without calling FilterStringAsync
 			tcMethods.CanUserChatAsync = origCanUserChat
 			c.world:fastForward(61)
+			local callsBeforeKick = filterCalls
 			_K.Registry.commands.kick.run(
 				{ _K = _K, from = 1, fromPlayer = srvP1, args = {} },
 				{ srvP3 },
 				"FirstKickReason"
 			)
 			sert.eq(srvP3._props._kicked, "FirstKickReason")
-			-- Now on shared cooldown: kicking both srvP2 (allowed) and srvP3 (restricted) strips reason for BOTH
+			sert.eq(filterCalls, callsBeforeKick + 1)
+			-- Now on shared cooldown: kicking with a different reason strips reason for BOTH with 0 extra filter calls
 			srvP2._props._kicked = nil
 			srvP3._props._kicked = nil
 			_K.Registry.commands.kick.run(
@@ -759,6 +796,7 @@ describe("DefaultCommands", function()
 			)
 			sert.eq(srvP2._props._kicked, true)
 			sert.eq(srvP3._props._kicked, true)
+			sert.eq(filterCalls, callsBeforeKick + 1)
 
 			-- 6. ;vote shares the 60s cooldown, delivers to all recipients once off cooldown, and blocks repeat polls within 60s
 			local voteDef = _K.Registry.commands.vote
@@ -793,13 +831,71 @@ describe("DefaultCommands", function()
 			table.sort(polledIds)
 			sert.eq(polledIds, { 2, 3 })
 
-			-- Cross-command shared cooldown: ;m is blocked within 60s of ;vote
+			-- Cross-command shared cooldown: ;m is blocked within 60s of ;vote with 0 extra FilterStringAsync calls
+			local callsBeforeBlockedMsg = filterCalls
 			local msgErr = select(
 				2,
 				_K.Chat.send({ from = 1, fromPlayer = srvP1, args = {} }, "message", "Blocked after vote", { srvP2 })
 			)
 			sert.eq(string.find(tostring(msgErr), "Wait", 1, true) ~= nil, true)
+			sert.eq(filterCalls, callsBeforeBlockedMsg)
 
+			-- 7. ;poll with multiple custom options batches into a SINGLE FilterStringAsync call
+			c.world:fastForward(61)
+			local callsBeforePoll = filterCalls
+			c.sh.env.task.spawn(function()
+				c.runSrv(';poll TargetPlr "Best map?" Arena,Desert,Snow')
+			end)
+			c.world:run(0.1)
+			sert.eq(filterCalls, callsBeforePoll + 1)
+
+			-- Cooldown-rejected ;announce, ;name, ;createteam, ;editteam, ;reserve, and ;global trigger 0 FilterStringAsync calls
+			local callsBeforeRetries = filterCalls
+			c.runSrv(";announce BlockedAnnounce")
+			c.runSrv(";name TargetPlr BlockedNick")
+			c.runSrv(";createteam BlockedTeam #112233")
+			c.runSrv(";editteam TeamGamma BlockedEdit")
+			c.runSrv(";reserve BlockedCode")
+			c.runSrv(";global m BlockedGlobal")
+			c.world:run(0.1)
+			sert.eq(filterCalls, callsBeforeRetries)
+
+			-- ;announce and ;reserve still succeed when CanUserChatAsync is false (once off cooldown)
+			tcMethods.CanUserChatAsync = function()
+				return false
+			end
+			c.world:fastForward(61)
+			c.runSrv(";announce NonChatAnnounce")
+			c.world:run(0.1)
+			sert.eq(_K.Data.savedSettings.announcement ~= nil, true)
+			sert.eq(_K.Data.savedSettings.announcement[1], "NonChatAnnounce")
+
+			c.world:fastForward(61)
+			local reserveErr =
+				_K.Registry.commands.reserve.run({ _K = _K, from = 1, fromPlayer = srvP1, args = {} }, "PicReserveCode")
+			sert.eq(reserveErr, nil)
+			sert.eq(_K.Data.reservedServers["PicReserveCode"] ~= nil, true)
+
+			-- 8. ;mute + ;unmute restores CanSend on TextSources added dynamically while muted (PIC channel lifecycle)
+			local channels = tcs:FindFirstChild("TextChannels") or c.sh.env.Instance.new("Folder", tcs)
+			channels.Name = "TextChannels"
+			local chan = c.sh.env.Instance.new("TextChannel", channels)
+			chan.Name = "DynamicChannel"
+			c.runSrv(";mute TargetPlr")
+			c.world:run(0.05)
+			local dynSource = c.sh.env.Instance.new("TextSource")
+			dynSource.Name = srvP2.Name
+			dynSource._props.UserId = srvP2.UserId
+			dynSource.CanSend = true
+			dynSource.Parent = chan
+			c.world:run(0.05)
+			sert.eq(dynSource.CanSend, false)
+			sert.eq(dynSource:GetAttribute("_KCouldSend"), true)
+			c.runSrv(";unmute TargetPlr")
+			c.world:run(0.05)
+			sert.eq(dynSource.CanSend, true)
+
+			textMethods.FilterStringAsync = origFilter
 			voteDef.env.remote.Invoke = origVoteInvoke
 			tcMethods.CanUserChatAsync = origCanUserChat
 			tcMethods.CanUsersChatAsync = origCanUsersChat
@@ -1438,6 +1534,118 @@ describe("DefaultCommands", function()
 			mktMethods.UserOwnsGamePassAsync = origOwnsGP
 			sert.eq(_K.Auth.hasRole(tempBuyer.UserId, "vip"), false)
 			sert.eq(tempBuyer:GetAttribute("_KDonationLevel"), 0)
+		end
+	)
+
+	test(
+		"Moderation regressions: ensureSword survives cancelled waiters & errors, change marks args[3].filtered, and ban empty reason stays unrewritten",
+		function()
+			local c = createSimCluster(nil, true)
+			local _K = c._K
+			local srvP1 = c.sh.env.Players:GetPlayerByUserId(1)
+			local srvP2 = c.sh.env.Players:GetPlayerByUserId(2)
+
+			-- 1. sword.env.ensureSword survives dead/cancelled waiter coroutine & LoadAsset throw without wedging loading
+			local swordCmd = _K.Registry.commands.sword
+			swordCmd.env.sword = nil
+			local insertService = c.sh.env.game:GetService("InsertService")
+			local insertMethods = rawget(insertService, "_methods") or {}
+			local origLoadAsset = insertMethods.LoadAsset
+			local loadAttempts = 0
+			insertMethods.LoadAsset = function()
+				loadAttempts += 1
+				c.sh.env.task.wait(0.05)
+				if loadAttempts == 1 then
+					return {
+						FindFirstChildOfClass = function()
+							error("simulated post-insert crash")
+						end,
+					}
+				end
+				local model = c.sh.env.Instance.new("Model")
+				local tool = c.sh.env.Instance.new("Tool", model)
+				tool.Name = "ClassicSword"
+				return model
+			end
+			rawset(insertService, "_methods", insertMethods)
+
+			-- First attempt throws inside LoadAsset: loading resets to false so waiters wake and next call succeeds
+			local errWaiterGot = "sentinel"
+			c.server:spawn(function()
+				swordCmd.env.ensureSword()
+			end)
+			c.server:spawn(function()
+				errWaiterGot = swordCmd.env.ensureSword()
+			end)
+			c.world:run(0.2)
+			sert.eq(errWaiterGot, nil)
+			sert.eq(swordCmd.env.sword, nil)
+
+			-- Second attempt succeeds while one waiter coroutine is cancelled mid-wait and another stays live
+			local liveWaiterGot: any = nil
+			c.server:spawn(function()
+				swordCmd.env.ensureSword()
+			end)
+			local cancelledThread = c.sh.env.task.spawn(function()
+				swordCmd.env.ensureSword()
+			end)
+			c.server:spawn(function()
+				liveWaiterGot = swordCmd.env.ensureSword()
+			end)
+			c.sh.env.task.cancel(cancelledThread)
+			c.world:run(0.2)
+			sert.eq(swordCmd.env.sword ~= nil, true)
+			sert.eq(liveWaiterGot, swordCmd.env.sword)
+			insertMethods.LoadAsset = origLoadAsset
+
+			-- 2. change marks context.args[3].filtered = true when applying StringValue leaderstat
+			local leaderstats = c.sh.env.Instance.new("Folder", srvP2)
+			leaderstats.Name = "leaderstats"
+			local titleStat = c.sh.env.Instance.new("StringValue", leaderstats)
+			titleStat.Name = "Rank"
+			titleStat.Value = "Init"
+			mockBroadcastFilter(c, function(text)
+				return "Filtered:" .. text
+			end)
+			local changeCmd = _K.Registry.commands.change
+			local changeArgs = {
+				{ parsedArgs = { srvP2 } },
+				{ parsedArgs = { "Rank" } },
+				{ parsedArgs = { "Champion" }, filtered = false, redactLog = true },
+			}
+			c.server:spawn(function()
+				changeCmd.run({
+					_K = _K,
+					from = 1,
+					fromPlayer = srvP1,
+					args = changeArgs,
+				}, { srvP2 }, "Rank", "Champion")
+			end)
+			c.world:run(0.1)
+			sert.eq(titleStat.Value, "Filtered:Champion")
+			sert.eq(changeArgs[3].parsedArgs[1], "Filtered:Champion")
+			sert.eq(changeArgs[3].filtered, true)
+			sert.eq(changeArgs[3].redactLog, false)
+			leaderstats:Destroy()
+
+			-- 3. ban with empty string reason "" does NOT rewrite args[3].parsedArgs to "…"
+			local banCmd = _K.Registry.commands.ban
+			local banArgs = {
+				{ parsedArgs = { 9999 } },
+				{ parsedArgs = { 0 } },
+				{ parsedArgs = { "" }, filtered = false, redactLog = true },
+			}
+			c.server:spawn(function()
+				banCmd.run({
+					_K = _K,
+					from = 1,
+					fromPlayer = srvP1,
+					args = banArgs,
+				}, { 9999 }, 0, "")
+			end)
+			c.world:run(0.1)
+			sert.eq(banArgs[3].parsedArgs[1], "")
+			_K.Data.bans["9999"] = nil
 		end
 	)
 end)

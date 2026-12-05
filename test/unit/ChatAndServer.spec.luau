@@ -58,7 +58,7 @@ describe("Chat and Server", function()
 			end
 		)
 
-		test("Chat.cooldown, Chat.limitBroadcast, and Chat.limitReason enforce rate limits and permissions", function()
+		test("Chat.cooldown, Chat.limitBroadcast, and Chat.limitReason enforce rate limits and reason cache", function()
 			local h = Harness.newEnv({ isStudio = false })
 			local Auth = h:requireAuth()
 			local Chat = h:requireShared("Chat")
@@ -66,10 +66,13 @@ describe("Chat and Server", function()
 
 			local guest = h.env:addPlayer(10, "GuestPlr")
 			local admin = h.env:addPlayer(20, "AdminPlr")
+			local admin2 = h.env:addPlayer(21, "AdminTwo")
 			Auth.userRoleAdd(admin.UserId, "admin")
+			Auth.userRoleAdd(admin2.UserId, "admin")
 
 			sert.eq(Chat.hasRestrictedPeer, nil)
 			sert.eq(type(Chat.canUsersChat), "function")
+			sert.eq(type(Chat.canUserChat), "function")
 
 			-- cooldown returns nil first, then wait string, then nil after duration expires (and defaults to shared "text" key)
 			sert.eq(Chat.cooldown(guest.UserId, "customKey", 5), nil)
@@ -79,23 +82,34 @@ describe("Chat and Server", function()
 			h.env:step(5.5)
 			sert.eq(Chat.cooldown(guest.UserId, "customKey", 5), nil)
 
-			-- limitBroadcast checks CanUserChatAsync and enforces the shared 60s text cooldown
+			-- limitBroadcast enforces the shared 60s text cooldown when multi-admin
 			sert.eq(Chat.limitBroadcast(admin.UserId), nil)
 			sert.eq(Chat.limitBroadcast(admin.UserId) ~= nil, true)
 			sert.eq(Chat.cooldown(admin.UserId) ~= nil, true)
 			h.env:step(61)
 
-			-- limitReason checks nil, CanUserChatAsync, and unconditional shared 60s cooldown (even when CanUsersChatAsync is true)
+			-- limitReason checks nil, caches identical reasons with 0 extra filter calls, and enforces shared 60s cooldown before filtering
 			sert.eq(Chat.limitReason(admin.UserId, nil), nil)
 			local tcs = h.env.game:GetService("TextChatService")
 			local tcsMethods = rawget(tcs, "_methods")
+			local textMethods = rawget(h.env.game:GetService("TextService"), "_methods")
 			local origCanUserChat = tcsMethods.CanUserChatAsync
 			local origCanUsersChat = tcsMethods.CanUsersChatAsync
+			local origFilter = textMethods.FilterStringAsync
+			local filterCalls = 0
+			textMethods.FilterStringAsync = function(...)
+				filterCalls += 1
+				return origFilter(...)
+			end
 			tcsMethods.CanUsersChatAsync = function()
 				return true
 			end
 
 			sert.eq(Chat.limitReason(admin.UserId, "First valid reason"), "First valid reason")
+			sert.eq(filterCalls, 1)
+			-- Identical reason within 60s reuses cached filtered text with 0 extra FilterStringAsync calls
+			sert.eq(Chat.limitReason(admin.UserId, "First valid reason"), "First valid reason")
+			sert.eq(filterCalls, 1)
 			-- limitBroadcast shares the same 60s bucket with limitReason
 			sert.eq(Chat.limitBroadcast(admin.UserId) ~= nil, true)
 
@@ -103,18 +117,23 @@ describe("Chat and Server", function()
 			Remote.Notify.Fire = function(_self, _plr, payload)
 				notifiedReason = payload.Text
 			end
+			-- Different reason on cooldown is rejected BEFORE FilterStringAsync (0 extra filter calls)
 			sert.eq(Chat.limitReason(admin.UserId, "Second rate-limited reason"), nil)
+			sert.eq(filterCalls, 1)
 			sert.eq(string.find(tostring(notifiedReason), "Reason removed:", 1, true) ~= nil, true)
 
 			h.env:step(61)
 			tcsMethods.CanUsersChatAsync = origCanUsersChat
 
-			-- CanUserChatAsync returning false blocks limitReason and limitBroadcast without spending cooldown
+			-- CanUserChatAsync returning false does NOT block non-chat limitBroadcast or limitReason
 			tcsMethods.CanUserChatAsync = function()
 				return false
 			end
-			sert.eq(Chat.limitBroadcast(guest.UserId), "User cannot chat")
-			sert.eq(Chat.limitReason(guest.UserId, "Blocked by privacy"), nil)
+			sert.eq(Chat.limitBroadcast(guest.UserId), nil)
+			h.env:step(61)
+			sert.eq(Chat.limitReason(guest.UserId, "Allowed without chat"), "Allowed without chat")
+			sert.eq(filterCalls, 2)
+			textMethods.FilterStringAsync = origFilter
 			tcsMethods.CanUserChatAsync = origCanUserChat
 
 			-- canUsersChat allows self, delegates to TextChatService outside Studio, fails closed on error,
@@ -161,6 +180,7 @@ describe("Chat and Server", function()
 			local target = h.env:addPlayer(102, "TargetUser")
 			local friend = h.env:addPlayer(103, "BystanderUser")
 			Auth.userRoleAdd(sender.UserId, "admin")
+			Auth.userRoleAdd(target.UserId, "admin")
 			local context = { from = sender.UserId, fromPlayer = sender }
 
 			-- sender can chat with friend (103), but cannot chat with target (102)
@@ -234,21 +254,26 @@ describe("Chat and Server", function()
 			sert.eq(Chat.canReply, nil)
 
 			-- every non-self send (including chat-allowed friends, broadcasts, and votes) shares the 60s cooldown
+			-- and checks cooldown BEFORE calling FilterStringAsync
 			table.clear(packets)
+			local filterCountBeforeRetry = #filtered
 			local limitedId, limitedErr = Chat.send(context, "hint", "Too soon", { target })
 			sert.eq(limitedId, nil)
 			sert.eq(string.find(tostring(limitedErr), "Wait", 1, true) ~= nil, true)
 			sert.eq(#packets, 0)
+			sert.eq(#filtered, filterCountBeforeRetry)
 
 			local friendBlockedId, friendBlockedErr = Chat.send(context, "hint", "Friend too soon", { friend })
 			sert.eq(friendBlockedId, nil)
 			sert.eq(string.find(tostring(friendBlockedErr), "Wait", 1, true) ~= nil, true)
 			sert.eq(#packets, 0)
+			sert.eq(#filtered, filterCountBeforeRetry)
 
 			local bcastBlockedId, bcastBlockedErr = Chat.send(context, "message", "Broadcast too soon")
 			sert.eq(bcastBlockedId, nil)
 			sert.eq(string.find(tostring(bcastBlockedErr), "Wait", 1, true) ~= nil, true)
 			sert.eq(#packets, 0)
+			sert.eq(#filtered, filterCountBeforeRetry)
 
 			local voteBlockedId, voteBlockedErr = Chat.send(context, "vote", "Vote too soon?", { friend })
 			sert.eq(voteBlockedId, nil)
@@ -281,16 +306,19 @@ describe("Chat and Server", function()
 			sert.eq(reached(voters), { 102 })
 			h.env:step(61)
 
-			-- a sender who can't chat sends nothing and keeps their cooldown
+			-- CanUserChatAsync returning false does NOT block 60s-limited non-chat broadcasts
+			table.clear(packets)
 			tcsMethods.CanUserChatAsync = function()
 				return false
 			end
-			local blockedId, blockedErr = Chat.send(context, "message", "Blocked")
-			sert.eq(blockedId, nil)
-			sert.eq(blockedErr, "User cannot chat")
+			local nonChatId, nonChatErr = Chat.send(context, "message", "Allowed without chat")
+			sert.eq(type(nonChatId), "string")
+			sert.eq(nonChatErr, nil)
+			sert.eq(reached(), { 101, 102, 103 })
 			tcsMethods.CanUserChatAsync = function()
 				return true
 			end
+			h.env:step(61)
 
 			-- text that can't be filtered isn't sent and does not spend the cooldown
 			table.clear(packets)
@@ -334,31 +362,85 @@ describe("Chat and Server", function()
 			sert.eq(packets[1].from, 999)
 		end)
 
-		test("Chat.send skips CanUserChatAsync for a developer testing in Studio", function()
-			local h = Harness.newEnv({ isStudio = true })
-			local Auth = h:requireAuth()
-			local Chat = h:requireShared("Chat")
-			local Remote = h:requireRemote()
-			local tcsMethods = rawget(h.env.game:GetService("TextChatService"), "_methods")
-			local sender = h.env:addPlayer(101, "Developer")
-			local other = h.env:addPlayer(102, "Tester")
-			Auth.userRoleAdd(sender.UserId, "creator")
-			tcsMethods.CanUserChatAsync = function()
-				return false
+		test(
+			"Chat.isOneWayInServer, Chat.isOneWayCrossServer, and Chat.filterBatch avoid over-compliance and batch filter calls",
+			function()
+				-- Studio is always one-way and CanUserChatAsync == false does not block Chat.send
+				local hStudio = Harness.newEnv({ isStudio = true })
+				local AuthStudio = hStudio:requireAuth()
+				local ChatStudio = hStudio:requireShared("Chat")
+				local RemoteStudio = hStudio:requireRemote()
+				local tcsStudio = rawget(hStudio.env.game:GetService("TextChatService"), "_methods")
+				local sender = hStudio.env:addPlayer(101, "Developer")
+				local other = hStudio.env:addPlayer(102, "Tester")
+				AuthStudio.userRoleAdd(sender.UserId, "creator")
+				tcsStudio.CanUserChatAsync = function()
+					return false
+				end
+				local reached = {}
+				RemoteStudio.ChatSystem.Fire = function(_self, plr)
+					table.insert(reached, plr.UserId)
+				end
+				sert.eq(ChatStudio.isOneWayInServer(sender.UserId), true)
+				sert.eq(ChatStudio.isOneWayCrossServer(sender.UserId), true)
+				local id1, err1 = ChatStudio.send({ from = 101, fromPlayer = sender }, "message", "Studio test 1")
+				local id2, err2 = ChatStudio.send({ from = 101, fromPlayer = sender }, "message", "Studio test 2")
+				sert.eq(type(id1), "string")
+				sert.eq(err1, nil)
+				sert.eq(type(id2), "string")
+				sert.eq(err2, nil)
+				table.clear(reached)
+				local otherId, otherErr = ChatStudio.send({ from = 102, fromPlayer = other }, "message", "Also allowed")
+				sert.eq(type(otherId), "string")
+				sert.eq(otherErr, nil)
+				table.sort(reached)
+				sert.eq(reached, { 101, 102 })
+
+				-- Live server: solo server & sole restricted creator/admin are one-way; adding a 2nd admin or freeAdmin activates 60s cooldown
+				local hLive = Harness.newEnv({ isStudio = false })
+				hLive.env.game._props.CreatorId = 101
+				local DataLive = hLive:requireData()
+				local AuthLive = hLive:requireAuth()
+				local ChatLive = hLive:requireShared("Chat")
+				local creator = hLive.env:addPlayer(101, "Creator")
+				AuthLive.userRoleAdd(creator.UserId, "creator")
+				sert.eq(ChatLive.isOneWayInServer(creator.UserId), true)
+				-- While async DataStore load is pending (canSave == nil), isOneWayCrossServer fails closed
+				sert.eq(ChatLive.isOneWayCrossServer(creator.UserId), false)
+				DataLive.canSave = true
+				sert.eq(ChatLive.isOneWayCrossServer(creator.UserId), true)
+
+				local guest = hLive.env:addPlayer(102, "Guest")
+				sert.eq(ChatLive.isOneWayInServer(creator.UserId), true)
+				sert.eq(ChatLive.isOneWayCrossServer(creator.UserId), true)
+				sert.eq(ChatLive.isOneWayInServer(guest.UserId), false)
+
+				-- Granting freeAdmin text role immediately disables one-way exemptions
+				DataLive.settings.freeAdmin = { "mod" }
+				sert.eq(ChatLive.isOneWayCrossServer(creator.UserId), false)
+				DataLive.settings.freeAdmin = {}
+
+				-- Adding a second admin immediately activates multi-user cooldown
+				AuthLive.userRoleAdd(guest.UserId, "admin")
+				sert.eq(ChatLive.isOneWayInServer(creator.UserId), false)
+				sert.eq(ChatLive.isOneWayCrossServer(creator.UserId), false)
+
+				-- Chat.filterBatch collapses multiple strings into a single FilterStringAsync call
+				local textMethods = rawget(hLive.env.game:GetService("TextService"), "_methods")
+				local origFilter = textMethods.FilterStringAsync
+				local batchCalls = 0
+				textMethods.FilterStringAsync = function(_self, payload, uid, ctx)
+					batchCalls += 1
+					return origFilter(_self, payload, uid, ctx)
+				end
+				local okBatch, batchOut =
+					ChatLive.filterBatch(creator.UserId, { "Question?", "Opt A", "Opt B", "Opt C" })
+				textMethods.FilterStringAsync = origFilter
+				sert.eq(okBatch, true)
+				sert.eq(batchCalls, 1)
+				sert.eq(batchOut, { "Question?", "Opt A", "Opt B", "Opt C" })
 			end
-			local reached = {}
-			Remote.ChatSystem.Fire = function(_self, plr)
-				table.insert(reached, plr.UserId)
-			end
-			Chat.send({ from = 101, fromPlayer = sender }, "message", "Studio test")
-			table.sort(reached)
-			sert.eq(reached, { 101, 102 })
-			-- other senders are still checked
-			table.clear(reached)
-			local _, err = Chat.send({ from = 102, fromPlayer = other }, "message", "Not a developer")
-			sert.eq(err, "User cannot chat")
-			sert.eq(#reached, 0)
-		end)
+		)
 
 		test("Chat.commandPrefixes keeps single non-alphanumeric characters once", function()
 			local Chat = Harness.newEnv():requireShared("Chat")
@@ -932,7 +1014,7 @@ describe("Chat and Server", function()
 					prefix = { "!" },
 					splitKey = "/",
 					freeAdmin = { "vip" },
-					theme = "Cyan",
+					theme = "Light",
 					themeBackgroundImage = "rbxassetid://123456",
 					changeThemeAuthority = "Server",
 					dashboardRank = 2,
@@ -947,7 +1029,7 @@ describe("Chat and Server", function()
 				sert.eq(_K.Data.savedSettings.prefix, { "!" })
 				sert.eq(_K.Data.savedSettings.splitKey, "/")
 				sert.eq(_K.Data.savedSettings.freeAdmin, { "vip" })
-				sert.eq(_K.Data.savedSettings.theme, "Cyan")
+				sert.eq(_K.Data.savedSettings.theme, "Light")
 				sert.eq(_K.Data.savedSettings.themeBackgroundImage, "rbxassetid://123456")
 				sert.eq(_K.Data.savedSettings.changeThemeAuthority, "Server")
 				sert.eq(_K.Data.savedSettings.dashboardRank, 2)
@@ -1024,7 +1106,7 @@ describe("Chat and Server", function()
 				sert.eq(_K.Data.savedSettings.themeBackgroundImage, "rbxassetid://123456")
 				sert.eq(_K.Data.savedSettings.saveChatLogs, false)
 				sert.eq(_K.Data.savedSettings.changeThemeAuthority, "Server")
-				sert.eq(_K.Data.savedSettings.theme, "Cyan")
+				sert.eq(_K.Data.savedSettings.theme, "Light")
 				sert.eq(_K.Data.savedSettings.dashboardRank, 2)
 				sert.eq(_K.Data.savedSettings.testStrSetting, "origStr")
 				sert.eq(_K.Data.savedSettings.testTblSetting, { 1 })
@@ -2182,14 +2264,25 @@ describe("Chat commands · TextChatCommands with platform-integrated chat", func
 		_K.Remote.DisplayBubble.FireAll = function(_self, char, w)
 			table.insert(bubblesFired, { char = char, word = w })
 		end
+		-- Both prefix and "/" VIP commands display bubbles under PIC, gated by a 10s vipBubble cooldown
 		folder:FindFirstChild("fire").Triggered:Fire({ UserId = 101 }, "!fire me")
-		world:run(0.5)
-		sert.eq(#bubblesFired, 0)
-		folder:FindFirstChild("fire").Triggered:Fire({ UserId = 101 }, "/fire me")
 		world:run(0.5)
 		sert.eq(#bubblesFired, 1)
 		sert.eq(bubblesFired[1].char, srvAdminChar)
 		sert.eq(bubblesFired[1].word, "!fire")
+		-- Immediate repeat within 10s is gated by vipBubble cooldown
+		folder:FindFirstChild("fire").Triggered:Fire({ UserId = 101 }, "/fire me")
+		world:run(0.5)
+		sert.eq(#bubblesFired, 1)
+		-- After 10s cooldown expires, /fire displays again without consuming the 60s text cooldown
+		world:fastForward(11)
+		folder:FindFirstChild("fire").Triggered:Fire({ UserId = 101 }, "/fire me")
+		world:run(0.5)
+		sert.eq(#bubblesFired, 2)
+		sert.eq(bubblesFired[2].char, srvAdminChar)
+		sert.eq(bubblesFired[2].word, "!fire")
+		sert.eq(_K.Chat.cooldown(101), nil)
+		world:fastForward(61)
 		_K.Remote.DisplayBubble.FireAll = origBubbleFireAll
 
 		-- Direct refreshCommand without batchSkipped logs skipped aliases immediately
@@ -2431,10 +2524,12 @@ describe("Chat and Server · Saved logs, sync hooks & 60s command log reveal", f
 			sert.eq(_K.Chat.limitBroadcast(101), nil)
 			world:fastForward(61)
 
-			-- 3. If CanUserChatAsync is false, liveText stays permanently redacted for other admins and Sync.logs
+			-- 3. Even when CanUserChatAsync is false, liveText redacts initially for other admins and reveals after 60s
+			local origCanUserChat = tcsMethods.CanUserChatAsync
 			tcsMethods.CanUserChatAsync = function()
 				return false
 			end
+			local syncCountBeforeMuted = #_K.Data.Sync.logs
 			_K.log(";kick Guest Muted reason", "COMMAND", 101, true, ";kick Guest …")
 			world:run(0.1)
 			local mutedStored = _K.Data.logs[#_K.Data.logs]
@@ -2442,9 +2537,11 @@ describe("Chat and Server · Saved logs, sync hooks & 60s command log reveal", f
 			sert.eq(receivedBy1[#receivedBy1][1], ";kick Guest Muted reason")
 			sert.eq(receivedBy2[#receivedBy2][1], ";kick Guest …")
 			sert.eq(receivedBy3[#receivedBy3][1], ";kick Guest …")
-			sert.eq(_K.Data.Sync.logs[#_K.Data.Sync.logs][1], ";kick Guest …")
+			sert.eq(#_K.Data.Sync.logs, syncCountBeforeMuted)
 			world:fastForward(61)
-			sert.eq(mutedStored[1], ";kick Guest …")
+			sert.eq(mutedStored[1], ";kick Guest Muted reason")
+			sert.eq(_K.Data.Sync.logs[#_K.Data.Sync.logs][1], ";kick Guest Muted reason")
+			tcsMethods.CanUserChatAsync = origCanUserChat
 		end
 	)
 
@@ -3325,6 +3422,388 @@ describe("Chat and Server · Saved logs, sync hooks & 60s command log reveal", f
 			if origOwns then
 				mpsMethods.UserOwnsGamePassAsync = origOwns
 			end
+			server:shutdown()
+		end
+	)
+
+	test(
+		"Remote.Command displayBubble broadcasts VIP.BUBBLES only for authorized self-only users on single-token commands",
+		function()
+			local world = sert.sim.new({ backing = true })
+			local server = world:server()
+			local vipClient = server:client(202)
+			local adminClient = server:client(203)
+			local guestClient = server:client(204)
+			local sh = Harness.newPeerEnv(server, { isStudio = false })
+			sh.env.game._props.CreatorId = 101
+			local srvAdmin = sh.env:addPlayer(203, "Admin203")
+			srvAdmin:SetAttribute("_KRolesLoaded", true)
+			srvAdmin:SetAttribute("_K_READY", true)
+			local _K = sh:requireK()
+			server:spawn(function()
+				_K.initialize({
+					bans = {},
+					prefix = { ";" },
+					vip = true,
+					userRoles = { creator = { 101 }, vip = { 202 }, admin = { 203 } },
+					roles = Harness.defaultRoles(),
+				})
+			end)
+			world:run(1)
+
+			local vipEnv = Harness.newPeerEnv(vipClient, { isClient = true })
+			local vRemote = vipEnv:requireRemote()
+			vRemote.Init:Fire({ Attributes = { Platform = "PC" } })
+			local adminEnv = Harness.newPeerEnv(adminClient, { isClient = true })
+			local aRemote = adminEnv:requireRemote()
+			aRemote.Init:Fire({ Attributes = { Platform = "PC" } })
+			local guestEnv = Harness.newPeerEnv(guestClient, { isClient = true })
+			local gRemote = guestEnv:requireRemote()
+			gRemote.Init:Fire({ Attributes = { Platform = "PC" } })
+			world:run(1)
+
+			local srvVip = sh.env.Players:GetPlayerByUserId(202)
+			local vipChar = sh.env.Instance.new("Model")
+			srvVip.Character = vipChar
+			local adminChar = sh.env.Instance.new("Model")
+			srvAdmin.Character = adminChar
+			local srvGuest = sh.env.Players:GetPlayerByUserId(204)
+			local guestChar = sh.env.Instance.new("Model")
+			srvGuest.Character = guestChar
+
+			-- Register lightweight test commands matching VIP.BUBBLES and non-bubble VIP commands
+			_K.Registry.registerCommand(_K, {
+				name = "fire",
+				aliases = {},
+				description = "Test bubble cmd",
+				group = "VIP",
+				args = { { type = "players", name = "Player(s)", description = "Targets" } },
+				run = function() end,
+			})
+			_K.Registry.registerCommand(_K, {
+				name = "goldify",
+				aliases = {},
+				description = "Test non-bubble cmd",
+				group = "VIP",
+				args = { { type = "players", name = "Player(s)", description = "Targets" } },
+				run = function() end,
+			})
+
+			local bubbles = {}
+			local origBubble = _K.Remote.DisplayBubble.FireAll
+			_K.Remote.DisplayBubble.FireAll = function(_self, char, word)
+				table.insert(bubbles, { char = char, word = word })
+			end
+
+			-- 1. Authorized VIP (no targetOthers) with displayBubble = true -> broadcasts ;fire
+			vRemote.Command:Fire(";fire", true)
+			world:run(0.2)
+			sert.eq(#bubbles, 1)
+			sert.eq(bubbles[1].char, vipChar)
+			sert.eq(bubbles[1].word, ";fire")
+
+			-- 2. Omitted displayBubble flag -> no bubble
+			vRemote.Command:Fire(";fire")
+			world:run(0.2)
+			sert.eq(#bubbles, 1)
+
+			-- 3. Non-VIP.BUBBLES command -> no bubble
+			vRemote.Command:Fire(";goldify", true)
+			world:run(0.2)
+			sert.eq(#bubbles, 1)
+
+			-- 4. Trailing arguments -> no bubble
+			vRemote.Command:Fire(";fire me", true)
+			world:run(0.2)
+			sert.eq(#bubbles, 1)
+
+			-- 5. Admin with targetOthers -> no bubble
+			aRemote.Command:Fire(";fire", true)
+			world:run(0.2)
+			sert.eq(#bubbles, 1)
+
+			-- 6. Unauthorized guest -> no bubble
+			gRemote.Command:Fire(";fire", true)
+			world:run(0.2)
+			sert.eq(#bubbles, 1)
+
+			-- 7. settings.vip = false -> no bubble
+			_K.Data.settings.vip = false
+			vRemote.Command:Fire(";fire", true)
+			world:run(0.2)
+			sert.eq(#bubbles, 1)
+			_K.Data.settings.vip = true
+
+			-- 8. Cooldown exhausted -> no bubble
+			world:run(5)
+			for _ = 1, 16 do
+				_K.Process.countCommand(_K, 202)
+			end
+			vRemote.Command:Fire(";fire", true)
+			world:run(0.2)
+			sert.eq(#bubbles, 1)
+
+			_K.Remote.DisplayBubble.FireAll = origBubble
+			server:shutdown()
+		end
+	)
+
+	test(
+		"Chat free-text permissions, one-way checks, cooldown wording, aliasGroups with secondary slash, and async Init logs/servers",
+		function()
+			local world = sert.sim.new({ backing = true })
+			local server = world:server({ jobId = "chat-mutation-job" })
+			local sh = Harness.newPeerEnv(server, { isStudio = false, jobId = "chat-mutation-job", placeId = 2000 })
+			local _K = sh:requireK()
+			_K.Data.creatorId = 101
+			Harness.seedRoles(_K.Data)
+
+			-- 1. aliasGroups keeps a leading "/" PrimaryAlias even when "/" is a secondary configured prefix
+			local ChatCommands = sh.env:require(sh.Server.ChatCommands)
+			local secondarySlashGroups = ChatCommands.aliasGroups({ name = "kill" }, { ";", "/" }, {})
+			sert.eq(secondarySlashGroups[1][1], "/kill")
+			sert.eq(secondarySlashGroups[1][2], ";kill")
+
+			-- 2. Chat.cooldown returns exact ceiling seconds message
+			local errFirst = _K.Chat.cooldown(101, "exactTest", 10)
+			sert.eq(errFirst, nil)
+			world:fastForward(2.2)
+			local errSecond = _K.Chat.cooldown(101, "exactTest", 10)
+			sert.eq(errSecond, "Wait 8s before using this again.")
+
+			-- 3. Chat.canSendFreeText covers creator, admin perm, settings perm, custom freeText command, and non-privileged
+			_K.Data.roles.settingsonly = {
+				_key = "settingsonly",
+				_rank = 1,
+				name = "SettingsOnly",
+				permissions = { settings = true },
+				groups = {},
+			}
+			_K.Data.roles.adminonly = {
+				_key = "adminonly",
+				_rank = 1,
+				name = "AdminOnly",
+				permissions = { admin = true },
+				groups = {},
+			}
+			_K.Data.roles.plain = {
+				_key = "plain",
+				_rank = 1,
+				name = "Plain",
+				permissions = {},
+				groups = {},
+			}
+			_K.Auth.userRoleAdd(201, "settingsonly")
+			_K.Auth.userRoleAdd(202, "adminonly")
+			_K.Auth.userRoleAdd(203, "plain")
+			sert.eq(_K.Chat.canSendFreeText(101), true)
+			sert.eq(_K.Chat.canSendFreeText(201), true)
+			sert.eq(_K.Chat.canSendFreeText(202), true)
+			sert.eq(_K.Chat.canSendFreeText(203), false)
+
+			-- Registering a new free-text command invalidates freeTextCommandsCache via Hook.commandRegistered
+			_K.Registry.registerCommand(_K, {
+				name = "customsay",
+				group = "plaingroup",
+				args = { { type = "string", name = "Message" } },
+				run = function() end,
+			})
+			_K.Data.roles.plain.groups = { "plaingroup" }
+			sert.eq(_K.Chat.canSendFreeText(203), true)
+			_K.Data.roles.plain.groups = {}
+			sert.eq(_K.Chat.canSendFreeText(203), false)
+
+			-- 4. isOneWayInServer & isOneWayCrossServer with solo, guest, admin, freeAdmin, friendRoles, async, and group roles
+			local pCreator = sh.env:addPlayer(101, "Creator")
+			sert.eq(_K.Chat.isOneWayInServer(101), true)
+			local pPlain = sh.env:addPlayer(203, "Plain")
+			sert.eq(_K.Chat.isOneWayInServer(101), true)
+			sert.eq(_K.Chat.isOneWayInServer(203), false)
+			local pSettings = sh.env:addPlayer(201, "Settings")
+			sert.eq(_K.Chat.isOneWayInServer(101), false)
+			sert.eq(_K.Chat.isOneWayCrossServer(101), false)
+
+			-- When only plain role is in freeAdmin, cross-server stays one-way for creator if no other members have free-text
+			local origMembers = _K.Data.members
+			_K.Data.members = { ["101"] = { name = "Creator", roles = { "creator" } } }
+			_K.Data.settings.freeAdmin = { "plain" }
+			-- Fails closed while Data.canSave == nil (non-separate store)
+			sert.eq(_K.Chat.isOneWayCrossServer(101), false)
+			_K.Data.canSave = true
+			sert.eq(_K.Chat.isOneWayCrossServer(101), true)
+			_K.Data.settings.freeAdmin = { "settingsonly" }
+			sert.eq(_K.Chat.isOneWayCrossServer(101), false)
+			_K.Data.settings.freeAdmin = {}
+
+			-- friendRoles, async gamepass, and async group rules with free-text roles flip isOneWayCrossServer to false
+			_K.Data.friendRoles = { "plain" }
+			sert.eq(_K.Chat.isOneWayCrossServer(101), true)
+			_K.Data.friendRoles = { "adminonly" }
+			sert.eq(_K.Chat.isOneWayCrossServer(101), false)
+			_K.Data.friendRoles = {}
+
+			_K.Data.async.gamepass[555] = { "plain" }
+			sert.eq(_K.Chat.isOneWayCrossServer(101), true)
+			_K.Data.async.gamepass[555] = { "settingsonly" }
+			sert.eq(_K.Chat.isOneWayCrossServer(101), false)
+			_K.Data.async.gamepass[555] = nil
+
+			_K.Data.async.group[777] = { { rank = 1, roles = { "plain" } } }
+			sert.eq(_K.Chat.isOneWayCrossServer(101), true)
+			_K.Data.async.group[777] = { { rank = 1, roles = { "adminonly" } } }
+			sert.eq(_K.Chat.isOneWayCrossServer(101), false)
+			_K.Data.async.group[777] = nil
+
+			_K.Data.members = origMembers
+
+			-- 5. Async Init loads logs & reservedServers when not yet loaded
+			_K.Data.logsLoaded = false
+			_K.Data.serversLoaded = false
+			_K.Data.canSave = true
+			_K.Data.logs = { { "Booted", 1, 1000, 101, nil, false } }
+			_K.Data.reservedServers = { test = { "code", 123 } }
+			local logsReceived, serversReceived = 0, 0
+			local origLogsFire = _K.Remote.Logs.Fire
+			local origResFire = _K.Remote.ReservedServers.Fire
+			_K.Remote.Logs.Fire = function(_self, plr, payload)
+				if plr == pCreator and payload then
+					logsReceived += 1
+				end
+			end
+			_K.Remote.ReservedServers.Fire = function(_self, plr, payload)
+				if plr == pCreator and payload then
+					serversReceived += 1
+				end
+			end
+			_K.initialize({ settings = {} })
+			world:run(0.1)
+			_K.Data.logsLoaded = false
+			_K.Data.serversLoaded = false
+			pCreator:SetAttribute("_K_READY", nil)
+			_K.Remote.Init._signal:Fire(pCreator)
+			world:run(0.2)
+			sert.eq(logsReceived >= 1, true)
+			sert.eq(serversReceived >= 1, true)
+
+			-- 6. Explorer protects _KServerAddons in ServerStorage while allowing deletion of unprotected instances
+			local serverAddons = sh.env.game:GetService("ServerStorage"):FindFirstChild("_KServerAddons")
+			sert.eq(serverAddons ~= nil, true)
+			local unprotectedDummy = sh.env.Instance.new("Folder", sh.env.game:GetService("Workspace"))
+			unprotectedDummy.Name = "ExplorerUnprotectedDummy"
+			_K.Auth.userRoleAdd(203, "creator")
+			_K.Remote.Explorer._signal:Fire(pPlain, "DELETE", { serverAddons, unprotectedDummy })
+			world:run(0.1)
+			sert.eq(serverAddons.Parent ~= nil, true)
+			sert.eq(unprotectedDummy.Parent, nil)
+
+			_K.Remote.Logs.Fire = origLogsFire
+			_K.Remote.ReservedServers.Fire = origResFire
+			pSettings:Destroy()
+			server:shutdown()
+		end
+	)
+
+	test(
+		"Regressions: Remote.Settings rejects unknown themes, _K.log uses isOneWayCrossServer for global/saved logs, isOneWayCrossServer checks canSave/vip, and Data init/loaders release waiters on error",
+		function()
+			local world = sert.sim.new({ backing = true })
+			local server = world:server({ jobId = "regressions-job" })
+			local sh = Harness.newPeerEnv(server, { isStudio = false, jobId = "regressions-job", placeId = 2001 })
+			sh.env.game._props.CreatorId = 101
+			local _K = sh:requireK()
+			_K.Data.creatorId = 101
+			Harness.seedRoles(_K.Data)
+
+			local pCreator = sh.env:addPlayer(101, "Creator")
+			local pGuest = sh.env:addPlayer(102, "Guest")
+			_K.initialize({ settings = {} })
+			world:run(0.2)
+			pCreator:SetAttribute("_K_READY", true)
+			pGuest:SetAttribute("_K_READY", true)
+			_K.Auth.userRoleAdd(101, "creator")
+
+			-- 1. Remote.Settings rejects arbitrary non-built-in theme strings with 0 FilterStringAsync calls and no broadcast/sync
+			local textService = sh.env.game:GetService("TextService")
+			local textMethods = rawget(textService, "_methods")
+			local origFilter = textMethods.FilterStringAsync
+			local filterCalls = 0
+			textMethods.FilterStringAsync = function(_self, text: string)
+				filterCalls += 1
+				return {
+					GetNonChatStringForBroadcastAsync = function()
+						return text
+					end,
+				}
+			end
+
+			local settingsBroadcasts = {}
+			local origSettingsFire = _K.Remote.Settings.Fire
+			_K.Remote.Settings.Fire = function(_self, plr, payload)
+				table.insert(settingsBroadcasts, { player = plr, payload = payload })
+			end
+
+			local prevTheme = _K.Data.savedSettings.theme
+			_K.Data.Sync.settings.theme = nil
+			_K.Remote.Settings._signal:Fire(pCreator, { theme = "ArbitraryInjectedTheme" })
+			world:run(0.1)
+			sert.eq(filterCalls, 0)
+			sert.eq(_K.Data.savedSettings.theme, prevTheme)
+			sert.eq(_K.Data.Sync.settings.theme, nil)
+			sert.eq(#settingsBroadcasts, 0)
+
+			_K.Remote.Settings.Fire = origSettingsFire
+			textMethods.FilterStringAsync = origFilter
+
+			-- 2. Chat.isOneWayCrossServer fails closed when Data.canSave == nil and when vip role can send free text
+			local origMembers = _K.Data.members
+			_K.Data.members = { ["101"] = { name = "Creator", roles = { "creator" } } }
+			_K.Data.SEPARATE_DATASTORE = false
+			_K.Data.canSave = nil
+			_K.Data.settings.vip = false
+			sert.eq(_K.Chat.isOneWayCrossServer(101), false)
+
+			_K.Data.canSave = true
+			sert.eq(_K.Chat.isOneWayCrossServer(101), true)
+
+			-- Register a free-text command in vip group so roleCanSendFreeText("vip") == true
+			_K.Registry.registerCommand(_K, {
+				name = "viptesttext",
+				group = "vip",
+				args = { { type = "string", name = "Text" } },
+				run = function() end,
+			})
+			_K.Data.settings.vip = true
+			sert.eq(_K.Chat.isOneWayCrossServer(101), false)
+			_K.Data.settings.vip = false
+			sert.eq(_K.Chat.isOneWayCrossServer(101), true)
+
+			-- 3. _K.log uses isOneWayCrossServer for global and saved logs with liveText, but isOneWayInServer for local non-saved logs
+			-- With vip = true, creator is one-way in-server (pGuest has no free-text role), but NOT one-way cross-server!
+			_K.Data.settings.vip = true
+			sert.eq(_K.Chat.isOneWayInServer(101), true)
+			sert.eq(_K.Chat.isOneWayCrossServer(101), false)
+
+			-- Global log with liveText should redact (uses isOneWayCrossServer -> false)
+			local globalEntry = _K.log(";global msg fulltext", "COMMAND", 101, false, ";global msg …", true)
+			world:run(0.05)
+			local lastGlobalLog = _K.Data.logs[#_K.Data.logs]
+			sert.eq(globalEntry ~= nil, true)
+			sert.eq(lastGlobalLog[1], ";global msg …")
+
+			-- Persisted COMMAND log (saveLogs = true, not SEPARATE_DATASTORE) should also redact (uses isOneWayCrossServer -> false)
+			_K.Data.settings.saveLogs = true
+			_K.Data.SEPARATE_DATASTORE = false
+			_K.log(";say fullsaved", "COMMAND", 101, false, ";say …", false)
+			world:run(0.05)
+			sert.eq(_K.Data.logs[#_K.Data.logs][1], ";say …")
+
+			-- Server-local non-persisted log (saveLogs = false, global = false) uses isOneWayInServer -> true, so NOT redacted
+			_K.Data.settings.saveLogs = false
+			_K.log(";say fulllocal", "COMMAND", 101, false, ";say …", false)
+			world:run(0.05)
+			sert.eq(_K.Data.logs[#_K.Data.logs][1], ";say fulllocal")
+
+			_K.Data.members = origMembers
 			server:shutdown()
 		end
 	)

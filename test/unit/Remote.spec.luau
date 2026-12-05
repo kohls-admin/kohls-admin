@@ -1411,9 +1411,15 @@ describe("Remote · Server Endpoint Authorization & Hostile Client Fuzzing", fun
 			sert.eq(_K.Data.playerPrefix[202], nil)
 			_K.Data.roles.everyone.groups = origEveryoneGroups
 
-			-- 4. Remote.Settings allows developer/creator up to 8 prefixes, rejects 9, shares 60s text cooldown, sanitizes richText, and preserves announcements when rate-limited
+			-- 4. Remote.Settings allows up to 8 symbol prefixes, rejects 9 and alphanumerics, exempts sole creator from 60s cooldown,
+			--    enforces shared 60s text cooldown once a 2nd admin exists, sanitizes richText, and preserves announcements when rate-limited
 			local eightPrefixes = { ";", ":", "!", "?", "/", "-", "+", "=" }
 			cRemote.Settings:Fire({ prefix = eightPrefixes })
+			world:run(0.3)
+			sert.eq(_K.Data.savedSettings.prefix, eightPrefixes)
+
+			-- Alphanumeric prefix characters are stripped/rejected
+			cRemote.Settings:Fire({ prefix = { "a", "1" } })
 			world:run(0.3)
 			sert.eq(_K.Data.savedSettings.prefix, eightPrefixes)
 
@@ -1421,7 +1427,13 @@ describe("Remote · Server Endpoint Authorization & Hostile Client Fuzzing", fun
 			world:run(0.3)
 			sert.eq(_K.Data.savedSettings.prefix, eightPrefixes)
 
-			-- Adding prefixes consumed creator's shared 60s cooldown, so announcements right after are blocked until 60s elapse
+			-- Adding a second admin activates the shared 60s text cooldown across prefix and announcements
+			_K.Auth.userRoleAdd(202, "admin")
+			cRemote.Settings:Fire({ prefix = { ";", "&" } })
+			world:run(0.3)
+			sert.eq(_K.Data.savedSettings.prefix, { ";", "&" })
+
+			-- Changing prefixes consumed creator's shared 60s cooldown, so announcements right after are blocked until 60s elapse
 			cRemote.Settings:Fire({
 				announcements = { { Text = "Blocked during prefix cooldown", Duration = 15 } },
 			})

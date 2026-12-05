@@ -14,6 +14,7 @@ return function(_K)
 	SharedReference.Value = Shared
 	SharedReference.Parent = Server
 
+	local ChatCommands = require(script.ChatCommands)
 	local Servers = require(script.Servers)
 	local ServersSubscribers = Servers.Subscribers
 
@@ -323,10 +324,15 @@ return function(_K)
 			end
 		end
 
+		if _K.Data.beginInitialize then
+			_K.Data.beginInitialize()
+		end
 		task.spawn(function()
-			repeat
-				task.wait()
-			until _K.creatorId
+			if _K.Data.IS_PRIVATE_SERVER then
+				repeat
+					task.wait()
+				until _K.creatorId
+			end
 
 			_K.Data.SEPARATE_DATASTORE = _K.Data.IS_PRIVATE_SERVER and game.PrivateServerOwnerId ~= _K.creatorId
 
@@ -675,10 +681,14 @@ return function(_K)
 			end
 
 			local logs
+			local needAsyncLogs = false
 			if _K.Auth.hasPermission(player.UserId, "serverlogs") then
-				_K.Data.ensureLogsLoaded()
-				logs = getSerializedLogs()
 				LogsSubscribers[player] = true
+				if _K.Data.logsLoaded then
+					logs = getSerializedLogs()
+				else
+					needAsyncLogs = true
+				end
 			end
 
 			local bans = if _K.Auth.hasCommand(player.UserId, "ban") then _K.Data.bans else nil
@@ -689,9 +699,13 @@ return function(_K)
 				}
 			local roles = _K.Data.roles
 			local reservedServers
+			local needAsyncServers = false
 			if _K.Auth.hasCommand(player.UserId, "place") or _K.Auth.hasCommand(player.UserId, "unreserve") then
-				_K.Data.ensureServersLoaded(true)
-				reservedServers = _K.Data.reservedServers
+				if _K.Data.serversLoaded then
+					reservedServers = _K.Data.reservedServers
+				else
+					needAsyncServers = true
+				end
 			end
 			local servers
 			if _K.Auth.hasCommand(player.UserId, "servers") then
@@ -714,6 +728,36 @@ return function(_K)
 				defaultSettings
 			)
 			player:SetAttribute("_K_READY", true)
+
+			if needAsyncLogs then
+				task.spawn(function()
+					_K.Data.ensureLogsLoaded()
+					if
+						player.Parent
+						and LogsSubscribers[player]
+						and _K.Auth.hasPermission(player.UserId, "serverlogs")
+					then
+						local serialized = getSerializedLogs()
+						if serialized then
+							_K.Remote.Logs:Fire(player, serialized)
+						end
+					end
+				end)
+			end
+
+			if needAsyncServers then
+				task.spawn(function()
+					_K.Data.ensureServersLoaded(true)
+					if
+						player.Parent
+						and (
+							_K.Auth.hasCommand(player.UserId, "place") or _K.Auth.hasCommand(player.UserId, "unreserve")
+						)
+					then
+						_K.Remote.ReservedServers:Fire(player, _K.Data.reservedServers)
+					end
+				end)
+			end
 
 			if type(_K.Data.savedSettings.announcement) == "table" then
 				local msg, from = table.unpack(_K.Data.savedSettings.announcement)
@@ -746,9 +790,6 @@ return function(_K)
 			end
 		end)
 
-		-- chat commands are TextChatCommands, Player.Chatted never fires with platform-integrated chat
-		_K.ChatCommands = require(script.ChatCommands).start(_K)
-
 		-- initialize core remotes
 		local _
 		_ = _K.Remote.Announce
@@ -767,11 +808,23 @@ return function(_K)
 		_ = _K.Remote.SetCore
 		_ = _K.Remote.VIPNotification
 
-		local _ = _K.Remote.Command:Connect(function(player: Player, message: string)
+		local _ = _K.Remote.Command:Connect(function(player: Player, message: string, displayBubble: boolean?)
 			if type(message) ~= "string" then
 				return
 			end
-			_K.Process.runCommands(_K, player.UserId, message)
+			local onCooldown = _K.Process.onCooldown(_K, player.UserId)
+			local ok = _K.Process.runCommands(_K, player.UserId, message)
+			if
+				displayBubble == true
+				and ok
+				and not onCooldown
+				and not _K.Auth.hasPermission(player.UserId, "targetOthers")
+			then
+				local cmdName, command = ChatCommands.extractCommand(_K, player.UserId, message, true)
+				if cmdName and command and _K.Auth.hasCommand(player.UserId, command) then
+					ChatCommands.tryDisplayVipBubble(_K, player, cmdName, command)
+				end
+			end
 		end)
 
 		local reservedPrefixes = { ",", " ", "`", '"', "@", "$", "%", "*", "~" }
@@ -843,7 +896,12 @@ return function(_K)
 			elseif key == "themeBackgroundImage" then
 				return type(value) == "string" and string.match(value, "^rbxassetid://%d+$") ~= nil
 			elseif key == "theme" then
-				return type(value) == "string" and #value <= 64 and string.match(value, "^[%w ()%-_]+$") ~= nil
+				return type(value) == "string"
+					and (
+						value == "Default"
+						or value == "Custom (DataStore)"
+						or Client.UI.Theme.Themes:FindFirstChild(value) ~= nil
+					)
 			elseif key == "changeThemeAuthority" then
 				return value == "Client" or value == "Server" or value == "Studio"
 			elseif key == "saveChatLogs" then
@@ -939,13 +997,16 @@ return function(_K)
 				lists[key] = entries
 			end
 
-			local err
+			local err, broadcastToken
 			if newCount > 0 then
 				-- a rejected burst doesn't start the cooldown shared with ;announce
-				err = if _K.Data.SEPARATE_DATASTORE
-					then "Announcements are disabled in private servers."
-					elseif newCount > 1 then "Please wait before adding another message."
-					else _K.Chat.limitBroadcast(player.UserId)
+				if _K.Data.SEPARATE_DATASTORE then
+					err = "Announcements are disabled in private servers."
+				elseif newCount > 1 then
+					err = "Please wait before adding another message."
+				else
+					err, broadcastToken = _K.Chat.limitBroadcast(player.UserId, nil, true)
+				end
 				if err then
 					_K.alert(player, err, true)
 				end
@@ -954,12 +1015,19 @@ return function(_K)
 			if announcement == false then
 				changes.announcement = false -- clearing it, like ;unannounce
 			elseif not err and newAnnouncement then
-				changes.announcement = {
-					_K.Util.String.filterForBroadcast(announcement[1], player.UserId),
-					player.UserId,
-					0,
-					_K.Service.Http:GenerateGUID(false), -- shows again when the same text is pinned again
-				}
+				local okFilter, filteredList = _K.Chat.filterBatch(player.UserId, { announcement[1] })
+				if okFilter then
+					changes.announcement = {
+						(filteredList :: { string })[1],
+						player.UserId,
+						0,
+						_K.Service.Http:GenerateGUID(false), -- shows again when the same text is pinned again
+					}
+				else
+					_K.Chat.refundCooldown(player.UserId, broadcastToken)
+					err = "Message could not be filtered"
+					_K.alert(player, err, true)
+				end
 			end
 
 			for key, entries in lists do
@@ -968,12 +1036,21 @@ return function(_K)
 					continue
 				end
 				local items = {}
+				local filterFailed = false
 				for _, entry in entries do
 					if not entry.new then
 						table.insert(items, entry)
 					else
 						local rawDuration = tonumber(entry.new.Duration)
-						local filteredText = _K.Util.String.filterForBroadcast(entry.new.Text, player.UserId)
+						local okFilter, filteredList = _K.Chat.filterBatch(player.UserId, { entry.new.Text })
+						if not okFilter then
+							_K.Chat.refundCooldown(player.UserId, broadcastToken)
+							err = "Message could not be filtered"
+							_K.alert(player, err, true)
+							filterFailed = true
+							break
+						end
+						local filteredText = (filteredList :: { string })[1]
 						table.insert(items, {
 							From = player.UserId,
 							Duration = if rawDuration and rawDuration == rawDuration
@@ -982,6 +1059,10 @@ return function(_K)
 							Text = _K.Chat.restoreRichText(_K.Util.String.escapeRichText(filteredText)),
 						})
 					end
+				end
+				if filterFailed then
+					changes[key] = nil
+					continue
 				end
 				local existingItems = _K.Data.savedSettings[key]
 				local same = type(existingItems) == "table" and #existingItems == #items
@@ -999,8 +1080,8 @@ return function(_K)
 				changes[key] = if same then nil else items
 			end
 
-			-- the prefix and split key are shown to everyone, users are limited to single valid characters like the
-			-- settings UI, and added characters share the 60s text cooldown
+			-- the prefix and split key are shown to everyone, users are limited to single valid symbols, and
+			-- multi-admin / non-restricted servers share the 60s text cooldown
 			do
 				local current = _K.Data.savedSettings
 				local existingPrefixes = current.prefix or {}
@@ -1017,7 +1098,8 @@ return function(_K)
 							type(value) ~= "string"
 							or utf8.len(value) ~= 1
 							or seen[value]
-							or (isPrefix and table.find(reservedPrefixes, value))
+							or (isPrefix and (table.find(reservedPrefixes, value) or string.find(value, "[%w%s]")))
+							or (not isPrefix and string.find(value, "%w"))
 						then
 							return nil
 						end
@@ -1053,8 +1135,8 @@ return function(_K)
 					end
 				end
 				if invalid then
-					_K.alert(player, "Prefixes and split keys are limited to a single character.", true)
-				elseif totalAdded > 0 then
+					_K.alert(player, "Prefixes and split keys are limited to a single symbol character.", true)
+				elseif totalAdded > 0 and not _K.Chat.isOneWayInServer(player.UserId) then
 					local cooldownError = _K.Chat.cooldown(player.UserId)
 					if cooldownError then
 						changes.prefix, changes.splitKey = nil, nil
@@ -1076,11 +1158,25 @@ return function(_K)
 				end
 
 				_K.Data.savedSettings[key] = value
-				local logValue = if type(value) == "string"
+				local isStaticStringSetting = key == "themeBackgroundImage"
+					or key == "changeThemeAuthority"
+					or key == "splitKey"
+					or (
+						key == "theme"
+						and (
+							value == "Default"
+							or value == "Custom (DataStore)"
+							or Client.UI.Theme.Themes:FindFirstChild(value) ~= nil
+						)
+					)
+				local logValue = if type(value) == "string" and not isStaticStringSetting
 					then _K.Util.String.filterForBroadcast(value, player.UserId)
 					elseif key == "announcement" and type(value) == "table" then value[1] -- already filtered
 					elseif key == "announcements" or key == "notifications" then `{#value} {key}`
-					elseif key == "freeAdmin" or key == "prefix" then table.concat(value, ", ")
+					elseif (key == "freeAdmin" or key == "prefix") and type(value) == "table" then table.concat(
+						value,
+						", "
+					)
 					else value
 				table.insert(changeStrings, `[{key}]: {logValue}`)
 
@@ -1168,7 +1264,8 @@ return function(_K)
 				elseif reason then
 					reason = string.sub(reason, 1, 400) -- banasync limit
 					-- ban reasons are user text other admins can see
-					reason = _K.Chat.limitReason(player.UserId, reason)
+					local crossServer = duration ~= nil and duration ~= 0
+					reason = _K.Chat.limitReason(player.UserId, reason, crossServer)
 				end
 				local targetPlayer = _K.Service.Players:GetPlayerByUserId(userId)
 				if targetPlayer then
@@ -1242,7 +1339,7 @@ return function(_K)
 		local function isProtectedInstance(instance: Instance, allowAncestors: boolean?): boolean
 			local chatFolder = _K.ChatCommands and _K.ChatCommands.folder
 			local textChatService = _K.Service.TextChatService or _K.Service.TextChat
-			for _, root in { Package, Server, chatFolder, textChatService } do
+			for _, root in { Package, Server, serverAddons, chatFolder, textChatService } do
 				if
 					root
 					and (
@@ -1406,23 +1503,24 @@ return function(_K)
 			end
 		end)
 
-		-- replicate and enable client after all core and command remotes are registered
-		-- Move AlphaWings server-only assets out of ReplicatedStorage before replication
-		local alphaWingsFolder = Package.Shared.VIP.UGC:FindFirstChild("AlphaWings")
-		if alphaWingsFolder then
-			local serverWings = Instance.new("Folder")
-			serverWings.Name = "AlphaWingsAssets"
-			for _, childName in { "Bones", "WingAnimation" } do
-				local child = alphaWingsFolder:FindFirstChild(childName)
-				if child then
-					child.Parent = serverWings
-				end
+		-- Server/init owns detaching server-only AlphaWings assets pre-replication (before Package moves to ReplicatedStorage)
+		local alphaWingsModule = Package.Shared.VIP.UGC:FindFirstChild("AlphaWings")
+		if alphaWingsModule then
+			local bones = alphaWingsModule:FindFirstChild("Bones")
+			if bones then
+				bones.Parent = Server
 			end
-			serverWings.Parent = Server
+			local wingAnimation = alphaWingsModule:FindFirstChild("WingAnimation")
+			if wingAnimation then
+				wingAnimation.Parent = Server
+			end
 		end
 		Package.Name = "Kohl's Admin Source"
 		Package.Parent = _K.Service.ReplicatedStorage
 		Client.Enabled = true
+
+		-- chat commands are TextChatCommands, Player.Chatted never fires with platform-integrated chat
+		_K.ChatCommands = ChatCommands.start(_K)
 
 		local _ = _K.Hook.postSyncMain:Connect(function()
 			for _, player in _K.Service.Players:GetPlayers() do

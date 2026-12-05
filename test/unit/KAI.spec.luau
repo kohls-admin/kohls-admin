@@ -612,18 +612,25 @@ describe("KAI · Legacy PIC Compliance & 2026 Regressions", function()
 			s.kai.getAdmins()[owner.UserId] = 5
 			local uID = s.kai.f.uID
 
-			-- Unchanged prefix in KUpdate does NOT consume the shared 60s cooldown, while changing Prefix DOES
+			-- Solo server is one-way, so consecutive Prefix changes are not locked out
 			s.kai.ServerEvent(owner, uID .. "KUpdate", { IGS = true, Prefix = ":" })
 			s.kai.ServerEvent(owner, uID .. "KUpdate", { IGS = true, Prefix = "!" })
 			sert.eq(s.kai.getSet().Prefix, "!")
 			sert.eq(folder:FindFirstChild("KAI_ping").SecondaryAlias, "!ping")
 			sert.eq(folder:FindFirstChild("KAI_help").PrimaryAlias, "!help")
 
-			-- Second Prefix change within 60s is blocked by shared cooldown (even for power >= 6)
+			-- Once a second admin is present, changing Prefix consumes the shared 60s cooldown (even for power >= 6)
+			local owner2 = s.env:addPlayer(11, "OwnerTwo")
+			s.kai.getAdmins()[owner2.UserId] = 5
+			s.kai.ServerEvent(owner, uID .. "KUpdate", { IGS = true, Prefix = ":" })
+			sert.eq(s.kai.getSet().Prefix, ":")
 			s.kai.getAdmins()[owner.UserId] = 7
 			s.kai.ServerEvent(owner, uID .. "KUpdate", { IGS = true, Prefix = "?" })
-			sert.eq(s.kai.getSet().Prefix, "!")
+			sert.eq(s.kai.getSet().Prefix, ":")
 			s.kai.getAdmins()[owner.UserId] = 5
+			s.env:advance(61)
+			s.kai.ServerEvent(owner, uID .. "KUpdate", { IGS = true, Prefix = "!" })
+			sert.eq(s.kai.getSet().Prefix, "!")
 
 			s.env:advance(61)
 
@@ -706,11 +713,31 @@ describe("KAI · Legacy PIC Compliance & 2026 Regressions", function()
 				end
 				return true
 			end
+			local filterCalls = 0
 			s.filterFn = function(text: string): string
+				filterCalls += 1
 				return "[filtered] " .. text
 			end
 
+			-- 0. Sole restricted admin (no other admin in server) is one-way: consecutive broadcasts filter and deliver without 60s lockout
+			table.clear(s.firedClients)
+			s.kai.f.Chatted(admin, ":m Sole Admin 1", false)
+			s.env:advance(1.5)
+			s.kai.f.Chatted(admin, ":m Sole Admin 2", false)
+			local soleMsgCount = 0
+			for _, ev in s.firedClients do
+				if ev.action == "KMsg" and ev.player == restrictedPeer then
+					soleMsgCount += 1
+				end
+			end
+			sert.eq(soleMsgCount, 2)
+			sert.eq(filterCalls, 2)
+
+			-- Promote a second admin so multi-admin 60s cooldown activates
+			s.kai.getAdmins()[unrestrictedPeer.UserId] = 2
+
 			-- 1. Filter failure aborts delivery completely without leaking raw text or spending cooldown
+			s.env:advance(1.5)
 			s.filterFail = true
 			table.clear(s.firedClients)
 			s.kai.f.Chatted(admin, ":m secret unfiltered", false)
@@ -718,11 +745,13 @@ describe("KAI · Legacy PIC Compliance & 2026 Regressions", function()
 				sert.eq(ev.action ~= "KMsg", true)
 			end
 
-			-- 2. First broadcast succeeds to ALL recipients (consumes shared 60s cooldown)
+			-- 2. First broadcast succeeds to ALL recipients (1 FilterStringAsync call, consumes shared 60s cooldown)
 			s.env:advance(1.5)
 			s.filterFail = false
+			local callsBeforeFirst = filterCalls
 			table.clear(s.firedClients)
 			s.kai.f.Chatted(admin, ":m First Announcement", false)
+			sert.eq(filterCalls, callsBeforeFirst + 1)
 			local firstRecipients: { [number]: string } = {}
 			for _, ev in s.firedClients do
 				if ev.action == "KMsg" then
@@ -733,10 +762,12 @@ describe("KAI · Legacy PIC Compliance & 2026 Regressions", function()
 			sert.eq(firstRecipients[12], "[filtered] First Announcement")
 			sert.eq(firstRecipients[13], "[filtered] First Announcement")
 
-			-- 3. Second broadcast or targeted :pm within 60s is completely blocked (no partial delivery to self or unrestrictedPeer)
+			-- 3. Second broadcast or targeted :pm within 60s is blocked BEFORE calling FilterStringAsync (0 extra filter calls)
 			s.env:advance(1.5)
+			local callsBeforeRetry = filterCalls
 			table.clear(s.firedClients)
 			s.kai.f.Chatted(admin, ":m Second Announcement", false)
+			sert.eq(filterCalls, callsBeforeRetry)
 			local secondRecipients: { [number]: boolean } = {}
 			local gotCooldownError = false
 			for _, ev in s.firedClients do
@@ -754,6 +785,7 @@ describe("KAI · Legacy PIC Compliance & 2026 Regressions", function()
 			s.env:advance(1.5)
 			table.clear(s.firedClients)
 			s.kai.f.Chatted(admin, ":pm FriendPeer Blocked on shared cooldown", false)
+			sert.eq(filterCalls, callsBeforeRetry)
 			for _, ev in s.firedClients do
 				sert.eq(ev.action ~= "KMsg", true)
 			end
@@ -800,51 +832,75 @@ describe("KAI · Legacy PIC Compliance & 2026 Regressions", function()
 			sert.eq(s.kai.state.Votes[unrestrictedPeer.UserId], true)
 			sert.eq(s.kai.state.Votes[restrictedPeer.UserId], nil)
 
-			-- 5. Sender with CanUserChatAsync == false cannot send chat/messages
+			-- 5. Sender with CanUserChatAsync == false can still send filtered 60s-limited broadcasts/PMs
 			s.env:advance(61)
 			s.canChatMap[admin.UserId] = false
 			s.kai.clearChatCaches()
 			table.clear(s.firedClients)
-			s.kai.f.Chatted(admin, ":pm FriendPeer blocked", false)
+			s.kai.f.Chatted(admin, ":pm FriendPeer AllowedWithoutChat", false)
+			local deliveredWithoutChat = false
 			for _, ev in s.firedClients do
-				sert.eq(ev.action ~= "KMsg", true)
+				if ev.action == "KMsg" and ev.player == unrestrictedPeer then
+					deliveredWithoutChat = true
+				end
 			end
+			sert.eq(deliveredWithoutChat, true)
 		end
 	)
 
 	headlessTest(
-		":kick enforces unconditional shared 60s cooldown on custom reasons and falls back to 'Kicked' when rate-limited",
+		":kick caches identical reasons with 0 extra filter calls, checks 60s cooldown before filtering on new reasons, and falls back to 'Kicked'",
 		function()
 			local s = getKaiServer()
 			local admin = s.env:addPlayer(30, "ModAdmin")
+			local otherAdmin = s.env:addPlayer(34, "OtherAdmin")
 			local _friendTarget = s.env:addPlayer(31, "FriendTarget")
 			local _stranger1 = s.env:addPlayer(32, "StrangerOne")
 			local _stranger2 = s.env:addPlayer(33, "StrangerTwo")
+			local _stranger3 = s.env:addPlayer(35, "StrangerThree")
 			s.kai.getAdmins()[admin.UserId] = 5
+			s.kai.getAdmins()[otherAdmin.UserId] = 2
+
+			local filterCalls = 0
+			s.filterFn = function(text: string): string
+				filterCalls += 1
+				return text
+			end
 
 			s.pairChatFn = function(a: number, b: number): boolean
 				return (a == 30 and b == 31) or (a == 31 and b == 30)
 			end
 
-			-- Unrestricted peer STILL spends the shared 60s cooldown and gets filtered custom reason
+			-- First kick filters custom reason (1 FilterStringAsync call) and caches it
 			s.kai.f.Chatted(admin, ":kick FriendTarget See you soon", false)
 			sert.eq(#s.env.kicks, 1)
 			sert.eq(s.env.kicks[1].userId, 31)
 			sert.eq(s.env.kicks[1].message, "See you soon")
+			sert.eq(filterCalls, 1)
 
-			-- Second kick within 60s STILL kicks, but falls back to generic "Kicked" reason
+			-- Identical reason within 60s hits reasonCache with 0 extra FilterStringAsync calls
 			s.env:advance(1.5)
-			s.kai.f.Chatted(admin, ":kick StrangerOne Rule violation", false)
+			s.kai.f.Chatted(admin, ":kick StrangerOne See you soon", false)
 			sert.eq(#s.env.kicks, 2)
 			sert.eq(s.env.kicks[2].userId, 32)
-			sert.eq(s.env.kicks[2].message, "Kicked")
+			sert.eq(s.env.kicks[2].message, "See you soon")
+			sert.eq(filterCalls, 1)
 
-			-- After 60s elapse, restricted peer receives the filtered custom reason
-			s.env:advance(61)
-			s.kai.f.Chatted(admin, ":kick StrangerTwo Custom after cooldown", false)
+			-- Different reason within 60s STILL kicks, falls back to "Kicked" BEFORE calling FilterStringAsync
+			s.env:advance(1.5)
+			s.kai.f.Chatted(admin, ":kick StrangerTwo Rule violation", false)
 			sert.eq(#s.env.kicks, 3)
 			sert.eq(s.env.kicks[3].userId, 33)
-			sert.eq(s.env.kicks[3].message, "Custom after cooldown")
+			sert.eq(s.env.kicks[3].message, "Kicked")
+			sert.eq(filterCalls, 1)
+
+			-- After 60s elapse, a new custom reason is filtered and delivered
+			s.env:advance(61)
+			s.kai.f.Chatted(admin, ":kick StrangerThree Custom after cooldown", false)
+			sert.eq(#s.env.kicks, 4)
+			sert.eq(s.env.kicks[4].userId, 35)
+			sert.eq(s.env.kicks[4].message, "Custom after cooldown")
+			sert.eq(filterCalls, 2)
 		end
 	)
 
@@ -865,12 +921,56 @@ describe("KAI · Legacy PIC Compliance & 2026 Regressions", function()
 				return (a == 40 and (b == 41 or b == 43)) or ((a == 41 or a == 43) and b == 40)
 			end
 
-			-- Spend sender's 60s cooldown first so the following :kick falls back to "Kicked" (unconfirmed free-text -> redacted)
+			local filterCalls = 0
+			s.filterFn = function(text: string): string
+				filterCalls += 1
+				return text
+			end
+
+			-- Non-free-text commands (:fly) make 0 FilterStringAsync calls when logging
+			s.kai.f.Chatted(sender, ":fly KickableFriend", false)
+			sert.eq(filterCalls, 0)
+			table.clear(s.kai.state.Logs)
+
+			-- Spend sender's 60s cooldown first: cooldown-rejected :kick drops the reason and logs redacted text with 0 FilterStringAsync calls
+			s.env:advance(1.5)
 			s.kai.f.cooldown(sender.UserId)
 			table.clear(s.firedClients)
-			s.kai.f.Chatted(sender, ":kick KickableFriend SecretKickReason", false)
+			s.kai.f.Chatted(sender, ":kick KickableFriend DroppedCooldownReason", false)
+			sert.eq(filterCalls, 0)
 			sert.eq(#s.kai.state.Logs, 1)
 			sert.eq(string.find(tostring(s.kai.state.Logs[1][2]), ":kick KickableFriend …", 1, true) ~= nil, true)
+
+			-- :ban does NOT consume a free-text argument: trailing text is stripped with 0 FilterStringAsync calls
+			local _banTarget = s.env:addPlayer(44, "BanTarget")
+			s.env:advance(1.5)
+			table.clear(s.firedClients)
+			s.kai.f.Chatted(sender, ":ban BanTarget SecretBanReason", false)
+			sert.eq(filterCalls, 0)
+			sert.eq(string.find(tostring(s.kai.state.Logs[1][2]), ":ban 44", 1, true) ~= nil, true)
+			sert.eq(string.find(tostring(s.kai.state.Logs[1][2]), "SecretBanReason", 1, true), nil)
+
+			-- Remaining command reaching needsLogFilter: while on cooldown, falls back to redacted with 0 FilterStringAsync calls
+			local _logTarget = s.env:addPlayer(45, "LogTarget")
+			s.kai.f.addCommand(
+				{ "customlogtest" },
+				{ "Test free text log.", "Kohl hello" },
+				2,
+				{ "player", "string" },
+				function() end
+			)
+			s.env:advance(1.5)
+			table.clear(s.firedClients)
+			s.kai.f.Chatted(sender, ":customlogtest LogTarget CooldownDroppedText", false)
+			sert.eq(filterCalls, 0)
+			sert.eq(string.find(tostring(s.kai.state.Logs[1][2]), ":customlogtest LogTarget …", 1, true) ~= nil, true)
+
+			-- After cooldown expires, unconfirmed free-text command filters ONCE, redacts for other admins initially, and reveals after 60s
+			s.env:advance(61)
+			table.clear(s.firedClients)
+			s.kai.f.Chatted(sender, ":customlogtest LogTarget SecretLogText", false)
+			sert.eq(filterCalls, 1)
+			sert.eq(string.find(tostring(s.kai.state.Logs[1][2]), ":customlogtest LogTarget …", 1, true) ~= nil, true)
 
 			-- Both friendAdmin and restrictedAdmin see redacted "…", only sender sees full text initially
 			local liveLogByUser: { [number]: string } = {}
@@ -879,13 +979,13 @@ describe("KAI · Legacy PIC Compliance & 2026 Regressions", function()
 					liveLogByUser[ev.player.UserId] = ev.payload[2]
 				end
 			end
-			sert.eq(string.find(liveLogByUser[40] or "", "SecretKickReason", 1, true) ~= nil, true)
-			sert.eq(string.find(liveLogByUser[41] or "", ":kick KickableFriend …", 1, true) ~= nil, true)
-			sert.eq(string.find(liveLogByUser[42] or "", ":kick KickableFriend …", 1, true) ~= nil, true)
+			sert.eq(string.find(liveLogByUser[40] or "", "SecretLogText", 1, true) ~= nil, true)
+			sert.eq(string.find(liveLogByUser[41] or "", ":customlogtest LogTarget …", 1, true) ~= nil, true)
+			sert.eq(string.find(liveLogByUser[42] or "", ":customlogtest LogTarget …", 1, true) ~= nil, true)
 
 			-- Advancing 60s reveals non-private log entry
 			s.env:advance(61)
-			sert.eq(string.find(tostring(s.kai.state.Logs[1][2]), "SecretKickReason", 1, true) ~= nil, true)
+			sert.eq(string.find(tostring(s.kai.state.Logs[1][2]), "SecretLogText", 1, true) ~= nil, true)
 
 			-- Private command (:pm) stays redacted for both friendAdmin and restrictedAdmin even after 60s!
 			table.clear(s.firedClients)
@@ -932,21 +1032,41 @@ describe("KAI · Legacy PIC Compliance & 2026 Regressions", function()
 			s.kai.f.Chatted(owner, ":crownrainbow", false)
 			sert.eq(owner:GetAttribute("KCrownRainbow"), true)
 
-			-- 2. VIP command by non-VIP triggers pcall-wrapped PromptBulkPurchase (and falls back to PromptPurchase on error)
+			-- 2. VIP command by non-VIP triggers pcall-wrapped PromptBulkPurchase for Elite (130880915606069) and falls back to PromptPurchase on error
 			local guest = s.env:addPlayer(52, "NoVipGuest");
 			(s.env :: AnyTable)._failBulkPrompt = true
 			s.kai.f.Chatted(guest, ":shine", false)
 			s.env:advance(1.5)
 			sert.eq(#s.promptedSingle, 1)
-			sert.eq(s.promptedSingle[1].assetId, 88978146769822)
+			sert.eq(s.promptedSingle[1].assetId, 130880915606069)
 
-			-- When Set.AdminCredit is false, VIP prompt is suppressed
+			-- VIP command prompt still fires when Set.AdminCredit is false (explicit command intent)
 			table.clear(s.promptedSingle)
 			s.kai.getSet().AdminCredit = false
 			s.env:advance(11)
 			s.kai.f.Chatted(guest, ":shine", false)
 			s.env:advance(1.5)
+			sert.eq(#s.promptedSingle, 1)
+			sert.eq(s.promptedSingle[1].assetId, 130880915606069)
+			s.kai.getSet().AdminCredit = true
+
+			-- Non-VIP (rank > 1) command attempt does NOT prompt Elite purchase
+			table.clear(s.promptedSingle)
+			s.env:advance(11)
+			s.kai.f.Chatted(guest, ":ban " .. owner.Name, false)
+			s.env:advance(1.5)
 			sert.eq(#s.promptedSingle, 0)
+
+			-- KVIPCheck awards donorValue = 4 for Chat Commands (110019084552349) and 40% OFF (115444443724463)
+			local chatVip = s.env:addPlayer(53, "ChatVipGuest")
+			s.env.marketplace.assets[53] = { [110019084552349] = true }
+			s.kai.ServerEvent(chatVip, uID .. "KVIPCheck")
+			sert.eq(chatVip:FindFirstChild("KDonor").Value, 4)
+
+			local saleVip = s.env:addPlayer(54, "SaleVipGuest")
+			s.env.marketplace.assets[54] = { [115444443724463] = true }
+			s.kai.ServerEvent(saleVip, uID .. "KVIPCheck")
+			sert.eq(saleVip:FindFirstChild("KDonor").Value, 4)
 
 			-- 3. :place reads returned KPrivateServers table from GlobalDataStore and teleports player
 			s.kai.f.Chatted(owner, ":place me lobby", false)
@@ -1005,14 +1125,19 @@ describe("KAI · Legacy PIC Compliance & 2026 Regressions", function()
 			sert.eq(string.find(tostring(s.kai.state.Logs[1][2]), "NotARealSecret", 1, true), nil)
 			sert.eq(string.find(tostring(s.kai.state.Logs[1][2]), ":pm RegFriend …", 1, true) ~= nil, true)
 
-			-- Filter failure falls back safely to command-only text (never unconfirmed args)
+			-- Filter failure never leaks unconfirmed free-text args (kick redacts dropped reason; log-filtered commands fall back to command-only)
 			local _kickTarget = s.env:addPlayer(63, "KickDummy")
 			s.env:advance(1.5)
 			s.filterFail = true
 			s.kai.f.Chatted(sender, ":kick KickDummy FilteredOutSecret", false)
 			sert.eq(string.find(tostring(s.kai.state.Logs[1][2]), "FilteredOutSecret", 1, true), nil)
-			sert.eq(string.find(tostring(s.kai.state.Logs[1][2]), "KickDummy", 1, true), nil)
-			sert.eq(string.find(tostring(s.kai.state.Logs[1][2]), ":kick", 1, true) ~= nil, true)
+			sert.eq(string.find(tostring(s.kai.state.Logs[1][2]), ":kick KickDummy …", 1, true) ~= nil, true)
+			local _banDummy = s.env:addPlayer(64, "BanDummy")
+			s.env:advance(1.5)
+			s.kai.f.Chatted(sender, ":ban BanDummy FilteredOutSecret", false)
+			sert.eq(string.find(tostring(s.kai.state.Logs[1][2]), "FilteredOutSecret", 1, true), nil)
+			sert.eq(string.find(tostring(s.kai.state.Logs[1][2]), "BanDummy", 1, true), nil)
+			sert.eq(string.find(tostring(s.kai.state.Logs[1][2]), ":ban", 1, true) ~= nil, true)
 			s.filterFail = false
 
 			-- :m and :h share the single unconditional 60s cooldown (even toward chat-allowed friends)
@@ -1195,22 +1320,19 @@ describe("KAI · Legacy PIC Compliance & 2026 Regressions", function()
 			folderConn:Disconnect()
 			childConn:Disconnect()
 
-			-- Non-slash Triggered STILL echoes even when ChatTranslationEnabled is true; slash Triggered never echoes
+			-- Under PIC, neither non-slash nor slash Triggered calls TextChannel:SendAsync (even with TargetTextChannel set)
 			table.clear(c.sentChannelMessages)
 			rawset(tcs, "_props", rawget(tcs, "_props") or {})
 			tcs._props.ChatTranslationEnabled = true
 			flyCmd.Triggered:Fire({ UserId = plr.UserId }, ":fly me")
 			c.env:advance(0.05)
-			sert.eq(#c.sentChannelMessages, 1)
-			sert.eq(c.sentChannelMessages[1].text, ":fly me")
-			sert.eq(c.sentChannelMessages[1].metadata, "KAI_CommandEcho")
+			sert.eq(#c.sentChannelMessages, 0)
 
 			tcs._props.ChatTranslationEnabled = false
 			flyCmd.Triggered:Fire({ UserId = plr.UserId }, "/fly me")
 			c.env:advance(0.05)
-			sert.eq(#c.sentChannelMessages, 1)
+			sert.eq(#c.sentChannelMessages, 0)
 
-			-- Echo prefers ChatInputBarConfiguration.TargetTextChannel when available
 			local targetSent: { { text: string, metadata: string? } } = {}
 			local channels = tcs:FindFirstChild("TextChannels")
 			local customChannel = c.env.Instance.new("TextChannel", channels)
@@ -1224,10 +1346,8 @@ describe("KAI · Legacy PIC Compliance & 2026 Regressions", function()
 
 			flyCmd.Triggered:Fire({ UserId = plr.UserId }, ":fly me")
 			c.env:advance(0.05)
-			sert.eq(#targetSent, 1)
-			sert.eq(targetSent[1].text, ":fly me")
-			sert.eq(targetSent[1].metadata, "KAI_CommandEcho")
-			sert.eq(#c.sentChannelMessages, 1)
+			sert.eq(#targetSent, 0)
+			sert.eq(#c.sentChannelMessages, 0)
 			inputBar.TargetTextChannel = nil
 
 			-- CLogs skips KAI_CommandEcho, enabled custom command ":fly", and "/e dance", but ALLOWS normal metadata & "/everyone"
@@ -1267,6 +1387,42 @@ describe("KAI · Legacy PIC Compliance & 2026 Regressions", function()
 			sert.eq(#c.client.CLogs, 2)
 			sert.eq(string.find(tostring(c.client.CLogs[2][2]), "/everyone <b>Hi & Welcome</b>", 1, true) ~= nil, true)
 			sert.eq(utf8.len(tostring(c.client.CLogs[1][2])) ~= nil, true)
+
+			-- PIC detection: empty Text on custom non-RBX* channel is ignored WITHOUT disconnecting MessageReceived
+			tcs.MessageReceived:Fire({
+				Status = c.env.Enum.TextChatMessageStatus.Success,
+				TextSource = { UserId = plr.UserId },
+				TextChannel = { Name = "CustomChannel" },
+				Text = "",
+				Metadata = "",
+			})
+			tcs.MessageReceived:Fire({
+				Status = c.env.Enum.TextChatMessageStatus.Success,
+				TextSource = { UserId = plr.UserId },
+				TextChannel = { Name = "RBXGeneral" },
+				Text = "Still logged after custom channel empty text",
+				Metadata = "",
+			})
+			c.env:flush()
+			sert.eq(#c.client.CLogs, 3)
+
+			-- PIC detection: empty Text on default RBXGeneral channel disconnects MessageReceived listener
+			tcs.MessageReceived:Fire({
+				Status = c.env.Enum.TextChatMessageStatus.Success,
+				TextSource = { UserId = plr.UserId },
+				TextChannel = { Name = "RBXGeneral" },
+				Text = "",
+				Metadata = "",
+			})
+			tcs.MessageReceived:Fire({
+				Status = c.env.Enum.TextChatMessageStatus.Success,
+				TextSource = { UserId = plr.UserId },
+				TextChannel = { Name = "RBXGeneral" },
+				Text = "Ignored after PIC disconnect",
+				Metadata = "",
+			})
+			c.env:flush()
+			sert.eq(#c.client.CLogs, 3)
 
 			-- Client KMsg, KHint, KNotify, and KBans numeric/nil sort safety
 			c.banstr.Value = "101:1 102:2"

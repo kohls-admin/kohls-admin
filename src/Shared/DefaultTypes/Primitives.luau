@@ -46,7 +46,6 @@ local booleanType = {
 }
 
 local integerType = {
-	filterLog = true,
 	transform = function(v)
 		return if v == "" then 0 else tonumber(v), "Invalid number"
 	end,
@@ -60,7 +59,6 @@ local integerType = {
 }
 
 local numberType = {
-	filterLog = true,
 	transform = integerType.transform,
 	validate = function(v)
 		return type(v) == "number" and v == v and math.abs(v) ~= math.huge, "Invalid number"
@@ -107,9 +105,6 @@ return function(context)
 	function stringType.parse(v, self)
 		if _K.Service.RunService:IsClient() or self.command.global then
 			return v
-		end
-		if not _K.Chat.canUserChat(self.command.from) then
-			return nil, "User cannot chat"
 		end
 		return _K.Util.String.filterForBroadcast(v, self.command.from)
 	end

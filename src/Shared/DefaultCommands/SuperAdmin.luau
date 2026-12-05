@@ -352,86 +352,107 @@ return {
 
 		envClient = function(_K)
 			local UI = _K.UI
+			local env = {}
+			local built = false
 
-			local hidden = _K.Registry.commands.incognito.env.hidden
+			local function ensureBuilt()
+				if built then
+					return
+				end
+				built = true
 
-			local scroller = UI.new "ScrollerFast" {
-				List = hidden,
-				Enabled = true,
-				DictList = true,
-				FilterInput = true,
-				ReverseOrder = true,
-				Visible = true,
-				CreateItem = function(self, lineData)
-					return UI.new "Frame" {
-						BackgroundTransparency = 1,
-						Size = self.ItemSize,
+				local hidden = _K.Registry.commands.incognito.env.hidden
 
-						UI.padding {
-							y = UI.Theme.PaddingHalf,
-						},
-
-						UI.list {
-							verticalAlign = "center",
-							direction = "x",
-							gap = UI.Theme.Padding,
-						},
-
-						UI.new "ImageLabel" {
-							BackgroundTransparency = UI.Theme.TransparencyHeavy,
-							BackgroundColor3 = UI.Theme.PrimaryText,
-							Size = UDim2.new(1, 0, 1, 0),
-							SizeConstraint = Enum.SizeConstraint.RelativeYY,
-
-							UI.corner(UDim.new(1, 0)),
-							UI.new "Stroke" {},
-						},
-
-						UI.new "TextLabel" {
-							AutoLocalize = false,
-							AutomaticSize = Enum.AutomaticSize.X,
+				local scroller = UI.new "ScrollerFast" {
+					List = hidden,
+					Enabled = true,
+					DictList = true,
+					FilterInput = true,
+					ReverseOrder = true,
+					Visible = true,
+					CreateItem = function(self, lineData)
+						return UI.new "Frame" {
 							BackgroundTransparency = 1,
-							Size = UDim2.new(0, 0, 1, 0),
-							RichText = true,
-							FontFace = UI.Theme.FontMono,
-							TextSize = UI.Theme.FontSize,
-							TextColor3 = UI.Theme.PrimaryText,
-							TextStrokeColor3 = UI.Theme.Primary,
-							TextStrokeTransparency = UI.Theme.TextStrokeTransparency,
-							TextTruncate = Enum.TextTruncate.SplitWord,
-							TextXAlignment = Enum.TextXAlignment.Left,
+							Size = self.ItemSize,
 
-							UI.flex("fill"),
-						},
+							UI.padding {
+								y = UI.Theme.PaddingHalf,
+							},
+
+							UI.list {
+								verticalAlign = "center",
+								direction = "x",
+								gap = UI.Theme.Padding,
+							},
+
+							UI.new "ImageLabel" {
+								BackgroundTransparency = UI.Theme.TransparencyHeavy,
+								BackgroundColor3 = UI.Theme.PrimaryText,
+								Size = UDim2.new(1, 0, 1, 0),
+								SizeConstraint = Enum.SizeConstraint.RelativeYY,
+
+								UI.corner(UDim.new(1, 0)),
+								UI.new "Stroke" {},
+							},
+
+							UI.new "TextLabel" {
+								AutoLocalize = false,
+								AutomaticSize = Enum.AutomaticSize.X,
+								BackgroundTransparency = 1,
+								Size = UDim2.new(0, 0, 1, 0),
+								RichText = true,
+								FontFace = UI.Theme.FontMono,
+								TextSize = UI.Theme.FontSize,
+								TextColor3 = UI.Theme.PrimaryText,
+								TextStrokeColor3 = UI.Theme.Primary,
+								TextStrokeTransparency = UI.Theme.TextStrokeTransparency,
+								TextTruncate = Enum.TextTruncate.SplitWord,
+								TextXAlignment = Enum.TextXAlignment.Left,
+
+								UI.flex("fill"),
+							},
+						}
+					end,
+					RenderItem = function(self, lineItem, lineData)
+						lineItem.ImageLabel.Image = `rbxthumb://type=AvatarHeadShot&id={lineData}&w=48&h=48`
+						lineItem.TextLabel.Text =
+							`<b>{hidden:peek()[lineData]}</b> <font transparency="0.5">[{lineData}]</font>`
+					end,
+				}
+
+				UI.edit(scroller._scroller)({
+					UI.flex("fill"),
+				})
+
+				UI.edit(scroller._instance)({
+					UI.padding(UI.Theme.PaddingStroke),
+				})
+
+				rawset(env, "scroller", scroller)
+				rawset(
+					env,
+					"window",
+					UI.new "Window" {
+						Parent = UI.LayerTopInset,
+						Title = "Incognito Players",
+						Exitable = true,
+						Position = UDim2.new(0.5, -128, 0.5, -128),
+						Size = UDim2.new(0, 256, 0, 256),
+
+						scroller,
 					}
+				)
+			end
+
+			return setmetatable(env, {
+				__index = function(self, key)
+					if key == "window" or key == "scroller" then
+						ensureBuilt()
+						return rawget(self, key)
+					end
+					return nil
 				end,
-				RenderItem = function(self, lineItem, lineData)
-					lineItem.ImageLabel.Image = `rbxthumb://type=AvatarHeadShot&id={lineData}&w=48&h=48`
-					lineItem.TextLabel.Text =
-						`<b>{hidden:peek()[lineData]}</b> <font transparency="0.5">[{lineData}]</font>`
-				end,
-			}
-
-			UI.edit(scroller._scroller)({
-				UI.flex("fill"),
 			})
-
-			UI.edit(scroller._instance)({
-				UI.padding(UI.Theme.PaddingStroke),
-			})
-
-			return {
-				scroller = scroller,
-				window = UI.new "Window" {
-					Parent = UI.LayerTopInset,
-					Title = "Incognito Players",
-					Exitable = true,
-					Position = UDim2.new(0.5, -128, 0.5, -128),
-					Size = UDim2.new(0, 256, 0, 256),
-
-					scroller,
-				},
-			}
 		end,
 		runClient = function(context, player)
 			context.env.window._instance.Visible = true
@@ -497,21 +518,16 @@ return {
 				return `Server "<b>{code}</b>" is already reserved.`
 			end
 
-			if not context._K.Chat.canUserChat(context.from) then
-				return "User cannot chat"
+			-- access codes are listed to admins in every server, so reserve cooldown before filtering when multi-user
+			local okFilter, filteredList = context._K.Chat.filterBroadcast(context.from, { code }, true)
+			if not okFilter then
+				return filteredList
 			end
-
-			-- access codes are listed to admins in every server, so they are filtered and rate limited
-			local filtered = context._K.Util.String.filterForBroadcast(code, context.from)
-			if filtered ~= code then
+			if (filteredList :: { string })[1] ~= code then
 				return "That access code was filtered, choose another."
 			end
-
-			local err = context._K.Chat.cooldown(context.from)
-			if err then
-				return err
-			end
 			if context.args[1] then
+				context.args[1].filtered = true
 				context.args[1].redactLog = false
 			end
 
@@ -613,15 +629,20 @@ return {
 				})
 				task.wait(delay)
 			end
+			local hadReason = type(reason) == "string" and reason ~= ""
 			-- shutdown reasons are user text everyone sees
 			if not context.global then
-				reason = context._K.Chat.limitReason(context.from, reason)
+				reason = context._K.Chat.limitReason(context.from, reason, false)
 			end
 			if reason and context.args[2] then
 				context.args[2].parsedArgs = { reason }
 				if not context.global then
 					context.args[2].filtered = true
 				end
+				context.args[2].redactLog = false
+			elseif hadReason and context.args[2] then
+				context.args[2].parsedArgs = { "…" }
+				context.args[2].filtered = true
 				context.args[2].redactLog = false
 			end
 			local from = tostring(context.fromPlayer or context.from)
@@ -714,6 +735,10 @@ return {
 						or arg.type == "strings"
 						or arg.type == "chatString"
 						or arg.type == "stringGreedy"
+						or (definition.name == "announce" and i == 1)
+						or (definition.name == "name" and i == 2)
+						or (definition.name == "createteam" and i == 1)
+						or (definition.name == "editteam" and i == 2)
 						or (definition.name == "change" and i == 3)
 						or ((definition.name == "ban" or definition.name == "kick" or definition.name == "shutdown") and arg.name == "Reason")
 						or (
@@ -834,20 +859,24 @@ return {
 			end
 
 			if #texts > 0 then
-				local err = context._K.Chat.limitBroadcast(context.from)
-				if err then
-					return err
-				end
-				local filters = context._K.Util.Tasks.new()
+				local flatItems = {}
 				for _, text in texts do
-					for i, item in text[6] do
-						text[5][i] = "" -- stays empty if filtering fails
-						filters:add(function()
-							text[5][i] = quoted(context._K.Util.String.filterForBroadcast(item, context.from))
-						end)
+					for _, item in text[6] do
+						table.insert(flatItems, item)
 					end
 				end
-				filters:wait()
+				local okFilter, filteredList = context._K.Chat.filterBroadcast(context.from, flatItems, true)
+				if not okFilter then
+					return filteredList
+				end
+				local filteredItems = filteredList :: { string }
+				local cursor = 0
+				for _, text in texts do
+					for i in text[6] do
+						cursor += 1
+						text[5][i] = quoted(filteredItems[cursor] or "")
+					end
+				end
 				build()
 			end
 

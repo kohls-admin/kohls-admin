@@ -20,10 +20,9 @@ return function(_K)
 			"boolean" "booleans"
 			"integer" "integers"
 			"number" "numbers"
-			"string" "strings"        - normal strings are filtered by default!
-			"rawString" "rawStrings" - use rawStrings for commands that require an unfiltered input
-			"chatString"             - messages between users, send them with _K.Chat.send so they are filtered
-			                           and rate limited, like the message and pm commands
+			"string" "strings"        - filtered during parsing (best for non-cooldown commands; use rawString if you check a cooldown first)
+			"rawString" "rawStrings" - unfiltered input; use for internal identifiers or when checking a 60s cooldown before calling _K.Chat.filterBatch
+			"chatString"             - messages between users; send them with _K.Chat.send so cooldown checks run before filtering
 			"vector2"
 			"vector3"
 
@@ -54,7 +53,7 @@ return function(_K)
 		]]
 		args = {
 			{
-				type = "string",
+				type = "rawString",
 				name = "Message",
 				description = "The message to send.", -- Description shown in command list.
 				optional = true, -- If the command is optional, make sure to check if it's nil and not false!
@@ -99,11 +98,27 @@ return function(_K)
 		]]
 
 		run = function(context, message: string?)
-			-- Text that other users can see must be rate limited to at least once a minute (Roblox chat guidelines)
+			-- Reserve the 60s cooldown before filtering so rejected retries never call FilterStringAsync
 			if message then
-				local err = context._K.Chat.cooldown(context.from)
-				if err then
-					return err -- Returning a string shows it to the caller as an error
+				local token: number? = nil
+				if not context._K.Chat.isOneWayInServer(context.from) then
+					local err
+					err, token = context._K.Chat.reserveCooldown(context.from)
+					if err then
+						return err -- Returning a string shows it to the caller as an error
+					end
+				end
+
+				local okFilter, filtered = context._K.Chat.filterBatch(context.from, { message })
+				if not okFilter then
+					context._K.Chat.refundCooldown(context.from, token)
+					return "Message could not be filtered"
+				end
+				message = (filtered :: { string })[1]
+				if context.args[1] then
+					context.args[1].parsedArgs = { message }
+					context.args[1].filtered = true
+					context.args[1].redactLog = false
 				end
 			end
 

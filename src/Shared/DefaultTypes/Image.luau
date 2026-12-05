@@ -1,7 +1,6 @@
 local _K
 
 local imageType = {
-	filterLog = true,
 	transform = function(v)
 		return if v == "" then 0 else tonumber(v)
 	end,

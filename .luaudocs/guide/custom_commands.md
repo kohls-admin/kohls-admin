@@ -33,7 +33,7 @@ return function(_K)
 
 		args = {
 			{
-				type = "string",
+				type = "rawString",
 				name = "Message",
 				description = "The message to display.",
 				optional = false,
@@ -41,15 +41,33 @@ return function(_K)
 		},
 
 		run = function(context, message: string)
-			-- Rate-limit player-authored broadcast messages (Roblox chat compliance)
-			local err = context._K.Chat.cooldown(context.from)
-			if err then
-				return err -- Returning a string displays an error notification to the caller
+			-- Check the 60s cooldown before filtering so rejected retries never call FilterStringAsync
+			local token: number? = nil
+			if not context._K.Chat.isOneWayInServer(context.from) then
+				local err
+				err, token = context._K.Chat.reserveCooldown(context.from)
+				if err then
+					return err -- Returning a string displays an error notification to the caller
+				end
+			end
+
+			local okFilter, filtered = context._K.Chat.filterBatch(context.from, { message })
+			if not okFilter then
+				context._K.Chat.refundCooldown(context.from, token)
+				return "Message could not be filtered"
+			end
+
+			local safeText = (filtered :: { string })[1]
+			-- Record the filtered text in command logs without re-filtering or redacting it
+			if context.args[1] then
+				context.args[1].parsedArgs = { safeText }
+				context.args[1].filtered = true
+				context.args[1].redactLog = false
 			end
 
 			context._K.Remote.Notify:FireAll({
 				From = context.from,
-				Text = message,
+				Text = safeText,
 				Duration = 10,
 			})
 			return
@@ -137,9 +155,15 @@ Kohl's Admin registers its built-in argument types in `src/Shared/DefaultTypes`.
 | `"boolean"` | `"booleans"` | `boolean` | Accepts `true`/`false`, `yes`/`no`, `enabled`/`disabled`, `+`/`-` (or prefix match). |
 | `"integer"` | `"integers"` | `number` | Whole numbers only (`math.floor(n) == n`). |
 | `"number"` | `"numbers"` | `number` | Any valid number (integer or decimal). |
-| `"string"` | `"strings"` | `string` | **Filtered by default** via `TextService` for safe public broadcast. If it is the last argument in `args`, consumes the remainder of the command text. |
-| `"rawString"` | `"rawStrings"` | `string` | **Unfiltered** raw string. Use only for internal identifiers, asset names, or code. Never display unfiltered `rawString` text to other players. |
-| `"chatString"` | - | `string` | For player-to-player messages sent through `_K.Chat.send`, which filters the text for broadcast and rate-limits the sender. |
+| `"string"` | `"strings"` | `string` | **Filtered during argument parsing** via `TextService` for broadcast. Consumes the rest of the command text when last in `args`. For rate-limited commands, prefer `"rawString"` or `"chatString"` so cooldown checks run before `FilterStringAsync`. |
+| `"rawString"` | `"rawStrings"` | `string` | **Unfiltered** raw string. Use for internal identifiers, code, or text that you rate-limit first and filter with `_K.Chat.filterBatch`. Never display unfiltered `rawString` text to other players. |
+| `"chatString"` | - | `string` | For messages sent through `_K.Chat.send`, which checks the 60s cooldown before calling `FilterStringAsync` and refunds the cooldown on filter errors. |
+
+:::tip Roblox Text Filtering & Platform-Integrated Chat (PIC)
+- **Cooldown before filtering**: Reserve the 60s limit (`_K.Chat.reserveCooldown`) before calling `FilterStringAsync` (`_K.Chat.filterBatch`), and call `_K.Chat.refundCooldown` if the filter request errors. Checking the cooldown first avoids tripping Roblox's automated per-player filtering limits on rejected retries.
+- **One-way developer text vs. multi-user limits**: `_K.Chat.isOneWayInServer` and `_K.Chat.isOneWayCrossServer` return `true` in Studio, solo servers, and when only one restricted developer can send free text. You still filter that text, while multi-user servers enforce the 60s limit automatically.
+- **PIC compatibility**: Register commands through Kohl's Admin (which binds `TextChatCommand` automatically). Avoid calling `TextChannel:SendAsync` or reading `TextChatMessage.Text` in addons, since Platform-Integrated Chat disables both APIs.
+:::
 
 #### Players, Users & Roles
 
@@ -245,6 +269,7 @@ The first parameter passed to both `run` and `runClient` is the command `context
 | `context.definition` | `CommandDefinition` | Reference to the command's `CommandDefinition` table. |
 | `context.text` | `string` | The full raw command message string. |
 | `context.array` | `table` | Raw parsed token positions and strings for the command. |
+| `context.args` | `{ Argument }` | Parsed argument objects for this invocation; updating fields such as `parsedArgs`, `filtered`, and `redactLog` controls how arguments are recorded in command logs. |
 | `context.global` | `boolean` | `true` if the command was broadcast from another server via `;global`. |
 
 ### Handling Undo Aliases & Returning Errors

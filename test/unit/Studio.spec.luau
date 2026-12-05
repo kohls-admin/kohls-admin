@@ -273,13 +273,14 @@ describe("Studio · Client", function()
 
 		task.spawn(pcall, general.SendAsync, general, ";ping me")
 		sert.waitFor(function()
-			return #triggeredTexts == 2 and #sendingTexts == 1
-		end, 5, nil, ";ping me triggered and sent to chat")
+			return #triggeredTexts == 2
+		end, 5, nil, ";ping me triggered")
+		task.wait(0.1)
 		sendingConn:Disconnect()
 		trigConn:Disconnect()
 
 		sert.eq(triggeredTexts[2], ";ping me")
-		sert.eq(sendingTexts[1], ";ping me")
+		sert.eq(#sendingTexts, 0)
 		sert.eq(pingCmd.Enabled, true)
 	end)
 

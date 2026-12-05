@@ -6,7 +6,7 @@
 
 	Every command gets instances whose aliases are the chat prefixes before its name and each of its aliases, two to
 	an instance (";kill" with ":kill"), followed by "/kill". Matching is whole-word and ignores case. Its full text
-	reaches the server, which parses it like the command bar, while the client re-sends non-"/" lines to chat.
+	reaches the server, which parses it like the command bar without re-sending via TextChannel:SendAsync.
 
 	An alias another TextChatCommand already uses, such as Roblox's own "/team" or "/e", is skipped and logged,
 	because both commands would run.
@@ -42,19 +42,6 @@ local DEFAULT_ALIASES = {
 	"/clear",
 	"/cls",
 }
--- these show their alias above the speaker's head, it advertises the VIP chat commands
-local VIP_BUBBLES = {
-	headless = true,
-	korblox = true,
-	vampire = true,
-	werewolf = true,
-	cape = true,
-	fire = true,
-	light = true,
-	particle = true,
-	trail = true,
-	shine = true,
-}
 
 local ChatCommands = {
 	DEFAULT_ALIASES = DEFAULT_ALIASES,
@@ -87,12 +74,10 @@ function ChatCommands.aliasGroups(
 			table.insert(aliases, alias)
 		end
 	end
-	if not table.find(prefixes, SLASH) then
-		for _, word in words do
-			if word ~= "" and not string.find(word, "%s") and not taken[SLASH .. word] then
-				add(SLASH .. word)
-				break
-			end
+	for _, word in words do
+		if word ~= "" and not string.find(word, "%s") and not taken[SLASH .. word] then
+			add(SLASH .. word)
+			break
 		end
 	end
 	for _, word in words do
@@ -139,6 +124,58 @@ local function takenAliases(folder: Instance?): { [string]: true }
 	return taken
 end
 
+function ChatCommands.extractCommand(_K: any, userId: number, text: string, singleWordOnly: boolean?): (string?, any?)
+	local trimmed = _K.Util.String.trim(text)
+	if singleWordOnly and (trimmed == "" or string.find(trimmed, "%s") ~= nil) then
+		return nil, nil
+	end
+	local word = if singleWordOnly then trimmed else (string.match(trimmed, "^%S+") or "")
+	if word == "" or utf8.len(word) == nil then
+		return nil, nil
+	end
+
+	local matchedPrefix = ""
+	local playerPrefix = _K.Data.playerPrefix[userId]
+	if type(playerPrefix) == "string" and playerPrefix ~= "" and string.sub(word, 1, #playerPrefix) == playerPrefix then
+		matchedPrefix = playerPrefix
+	end
+	local prefixes = _K.Data.settings.prefix
+	if type(prefixes) == "table" then
+		for _, prefix in prefixes do
+			if
+				type(prefix) == "string"
+				and prefix ~= ""
+				and #prefix > #matchedPrefix
+				and string.sub(word, 1, #prefix) == prefix
+			then
+				matchedPrefix = prefix
+			end
+		end
+	end
+	if matchedPrefix == "" then
+		return nil, nil
+	end
+	local cmdName = string.lower(string.sub(word, #matchedPrefix + 1))
+	if cmdName == "" then
+		return nil, nil
+	end
+	return cmdName, _K.Registry.commands[cmdName]
+end
+
+function ChatCommands.tryDisplayVipBubble(_K: any, player: Player, cmdName: string, command: any): boolean
+	if
+		command
+		and _K.Data.settings.vip
+		and _K.VIP.BUBBLES[string.lower(command.name)]
+		and player.Character
+		and not _K.Chat.cooldown(player.UserId, "vipBubble", 10)
+	then
+		_K.Remote.DisplayBubble:FireAll(player.Character, (_K.Data.settings.prefix[1] or ";") .. cmdName)
+		return true
+	end
+	return false
+end
+
 local function handleTriggered(_K: any, source: TextSource, text: string)
 	local player = Players:GetPlayerByUserId(source.UserId)
 	if not player or _K.Data.settings.chatCommands == false then
@@ -152,26 +189,16 @@ local function handleTriggered(_K: any, source: TextSource, text: string)
 		text = (playerPrefix or _K.Data.settings.prefix[1] or ";") .. string.sub(text, 2)
 	end
 
-	local word = string.match(text, "^%S+") or ""
-	local nextChar = utf8.offset(word, 2) or #word + 1
-	local usedPrefix = string.sub(word, 1, nextChar - 1)
-	if usedPrefix ~= playerPrefix and not table.find(_K.Data.settings.prefix, usedPrefix) then
+	local cmdName, matchedCommand = ChatCommands.extractCommand(_K, player.UserId, text)
+	if not cmdName then
 		return
 	end
 	local onCooldown = _K.Process.onCooldown(_K, player.UserId)
-	local cmdName = string.lower(string.sub(word, nextChar))
-	local command = not onCooldown and _K.Registry.commands[cmdName]
+	local command = if not onCooldown then matchedCommand else nil
 	local hasCommand = command and _K.Auth.hasCommand(player.UserId, command)
 	local allowed = hasCommand or (command ~= nil and _K.VIP.canPurchaseCommand(command))
-	if
-		isSlash
-		and command
-		and allowed
-		and _K.Data.settings.vip
-		and VIP_BUBBLES[string.lower(command.name)]
-		and player.Character
-	then
-		_K.Remote.DisplayBubble:FireAll(player.Character, (_K.Data.settings.prefix[1] or ";") .. cmdName)
+	if allowed then
+		ChatCommands.tryDisplayVipBubble(_K, player, cmdName, command)
 	end
 
 	local ready = player:GetAttribute("_K_READY") == true

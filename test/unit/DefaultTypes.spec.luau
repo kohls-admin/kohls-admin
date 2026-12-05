@@ -187,8 +187,8 @@ describe("DefaultTypes · Primitives", function()
 		local numType = _K.Registry.types.number
 		local numsType = _K.Registry.types.numbers
 
-		sert.eq(intType.filterLog, true)
-		sert.eq(numType.filterLog, true)
+		sert.eq(intType.filterLog, nil)
+		sert.eq(numType.filterLog, nil)
 
 		-- Empty string transforms to 0
 		sert.eq(intType.transform(""), 0)
@@ -266,7 +266,7 @@ describe("DefaultTypes · Primitives", function()
 		local serverSelf = makeArgSelf(_K, 10, { type = "string", name = "Msg" }, "server text", { global = false })
 		sert.eq(strType.parse("server text", serverSelf), "server text")
 
-		-- When CanUserChatAsync returns false, string.parse fails with "User cannot chat"
+		-- When CanUserChatAsync returns false, string.parse still filters for broadcast without a chat lockout
 		local tcsMethods = rawget(_K.Service.TextChat, "_methods")
 		local origCanChat = tcsMethods.CanUserChatAsync
 		sert.afterEach(function()
@@ -275,9 +275,9 @@ describe("DefaultTypes · Primitives", function()
 		tcsMethods.CanUserChatAsync = function()
 			return false
 		end
-		local blockedVal, blockedErr = strType.parse("blocked text", serverSelf)
-		sert.eq(blockedVal, nil)
-		sert.eq(blockedErr, "User cannot chat")
+		local allowedVal, allowedErr = strType.parse("blocked text", serverSelf)
+		sert.eq(allowedVal, "blocked text")
+		sert.eq(allowedErr, nil)
 		tcsMethods.CanUserChatAsync = origCanChat
 
 		-- Listable strings and rawStrings via Argument:prepare()
@@ -301,7 +301,7 @@ describe("DefaultTypes · Time", function()
 		local _K = getSharedK()
 		local timeType = _K.Registry.types.timeSimple
 
-		sert.eq(timeType.filterLog, true)
+		sert.eq(timeType.filterLog, nil)
 
 		-- Empty string -> 1 second
 		local okEmpty, valEmpty = timeType.validate("")
@@ -909,6 +909,36 @@ describe("DefaultTypes · Role", function()
 		local okEveryone = roleType.parse("everyone", modSelf)
 		sert.eq(okEveryone, nil)
 
+		-- allowEveryone = true permits "everyone"; useRealRank = true uses active viewas real rank
+		local allowEveryoneDef = { type = "role", name = "Role", allowEveryone = true }
+		local everyoneSelf = makeArgSelf(_K, 20, allowEveryoneDef, "everyone")
+		sert.eq(roleType.parse("everyone", everyoneSelf), "everyone")
+
+		_K.IsClient = true
+		_K.LocalPlayer = modPlr
+		_K.Registry.commands.viewas = {
+			env = {
+				active = true,
+				getRealAuth = function()
+					return false, 2
+				end,
+			},
+		}
+		_K.Data.members["20"] = { name = "ModUser", roles = {} }
+		local viewasDef = { type = "role", name = "Role", allowEveryone = true, useRealRank = true }
+		local viewasModSelf = makeArgSelf(_K, 20, viewasDef, "mod")
+		sert.eq(roleType.parse("mod", viewasModSelf), "mod")
+		sert.eq(roleType.parse("admin", viewasModSelf), nil)
+		local viewasSug = roleType.suggestions("", 20, viewasDef)
+		sert.eq(#viewasSug, 3)
+		sert.eq(viewasSug[1][1], "mod")
+		sert.eq(viewasSug[2][1], "vip")
+		sert.eq(viewasSug[3][1], "everyone")
+		_K.IsClient = false
+		_K.LocalPlayer = nil
+		_K.Registry.commands.viewas = nil
+		_K.Auth.userRoleAdd(20, "mod")
+
 		-- Creator can parse any non-everyone role
 		local creatorSelf = makeArgSelf(_K, _K.creatorId, { type = "role", name = "Role" }, "superadmin")
 		sert.eq(roleType.parse("super", creatorSelf), "superadmin")
@@ -1345,7 +1375,7 @@ describe("DefaultTypes · Image & Emote", function()
 		local imgType = _K.Registry.types.image
 		local imgsType = _K.Registry.types.images
 
-		sert.eq(imgType.filterLog, true)
+		sert.eq(imgType.filterLog, nil)
 		sert.eq(imgType.transform(""), 0)
 		sert.eq(imgType.transform("12345"), 12345)
 		sert.eq(imgType.transform("abc"), nil)

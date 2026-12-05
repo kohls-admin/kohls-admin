@@ -6,7 +6,7 @@ return {
 		description = "Shows a message to everyone in the game, saves and shows to new users until it has been cleared.",
 		args = {
 			{
-				type = "string",
+				type = "rawString",
 				name = "Message",
 				description = "The message to send.",
 			},
@@ -55,12 +55,15 @@ return {
 				return `Announcements are disabled in private servers.`
 			end
 
-			-- announcements are user text shown to everyone, so they are rate limited
-			local err = context._K.Chat.limitBroadcast(context.from)
-			if err then
-				return err
+			-- announcements are user text shown across servers, so reserve cooldown before filtering when multi-user
+			local okFilter, filteredList = context._K.Chat.filterBroadcast(context.from, { message }, true)
+			if not okFilter then
+				return filteredList
 			end
+			message = (filteredList :: { string })[1]
 			if context.args[1] then
+				context.args[1].parsedArgs = { message }
+				context.args[1].filtered = true
 				context.args[1].redactLog = false
 			end
 

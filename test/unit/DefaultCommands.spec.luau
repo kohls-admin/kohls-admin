@@ -3091,6 +3091,47 @@ describe("DefaultCommands", function()
 			_K.Data.creatorId = origCreator
 		end
 	)
+
+	test("announce filters broadcast text, refunds cooldown on filter failure, and marks arg filtered", function()
+		local world = sert.sim.new({ backing = true })
+		local server = world:server({ jobId = "announce-filter-job" })
+		local sh = Harness.newPeerEnv(server, { isStudio = false, jobId = "announce-filter-job", placeId = 2000 })
+		local _K = sh:requireK()
+		_K.Data.creatorId = 101
+		_K.Data.SEPARATE_DATASTORE = false
+		Harness.seedRoles(_K.Data)
+		local p1 = sh.env:addPlayer(101, "Creator")
+		local p2 = sh.env:addPlayer(102, "Admin")
+		p1:SetAttribute("_K_READY", true)
+		p2:SetAttribute("_K_READY", true)
+		_K.Auth.userRoleAdd(102, "admin")
+
+		local textMethods = rawget(sh.env.game:GetService("TextService"), "_methods")
+		local failFilter = true
+		textMethods.FilterStringAsync = function(_self, text)
+			if failFilter then
+				error("Filter down")
+			end
+			return {
+				GetNonChatStringForBroadcastAsync = function()
+					return "filtered:" .. text
+				end,
+			}
+		end
+
+		local announceCmd = _K.Registry.commands.announce
+		local arg1: any = { parsedArgs = { "hello" }, redactLog = true }
+		local err = announceCmd.run({ _K = _K, from = 101, fromPlayer = p1, args = { arg1 } }, "hello")
+		sert.eq(err, "Message could not be filtered")
+		-- Cooldown was refunded on filter failure so retrying immediately succeeds
+		failFilter = false
+		local okRes = announceCmd.run({ _K = _K, from = 101, fromPlayer = p1, args = { arg1 } }, "hello")
+		sert.eq(okRes, nil)
+		sert.eq(arg1.filtered, true)
+		sert.eq(arg1.redactLog, false)
+		sert.eq(arg1.parsedArgs[1], "filtered:hello")
+		server:shutdown()
+	end)
 end)
 
 do

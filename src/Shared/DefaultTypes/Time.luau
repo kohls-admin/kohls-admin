@@ -67,7 +67,6 @@ return function(_K)
 		return true, seconds
 	end
 	_K.Registry.registerType("timeSimple", {
-		filterLog = true,
 		validate = function(v)
 			return parseTime(v)
 		end,

@@ -601,20 +601,18 @@ function Process.runCommands(
 				end
 				liveText = table.concat(log, " ")
 			end
-		else -- filter entire rawText as broadcast
+		else -- failed commands already notified the caller locally; avoid calling FilterStringAsync on rejected raw text
 			local trimmed = Util.String.trim(rawText)
 			if #trimmed == 0 then
 				return
 			end
-			logText = if _K.IsServer then Util.String.filterForBroadcast(trimmed, from) else trimmed
-			-- free text that didn't run a command would let admins talk through the live logs, only show the commands
 			local aliases = {}
 			local prefix = _K.getCommandPrefix()
 			for _, command in if ok then result else prepared or {} do
 				table.insert(aliases, prefix .. command.alias)
 			end
 			table.insert(aliases, "…")
-			liveText = table.concat(aliases, " ")
+			logText = table.concat(aliases, " ")
 		end
 
 		_K.log(logText or "", "COMMAND", from, nil, liveText, isGlobalCommand)

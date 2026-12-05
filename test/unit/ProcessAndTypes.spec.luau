@@ -1836,9 +1836,19 @@ describe("Process · Command filters & async roles", function()
 			sert.eq(capturedLogs[#capturedLogs].txt, ";testlogredact secretword")
 			sert.eq(capturedLogs[#capturedLogs].live, ";testlogredact …")
 
+			local textMethods = rawget(h.env.game:GetService("TextService"), "_methods")
+			local origFilter = textMethods.FilterStringAsync
+			local failedFilterCalls = 0
+			textMethods.FilterStringAsync = function(...)
+				failedFilterCalls += 1
+				return origFilter(...)
+			end
 			sert.eq(Process.runCommands(_K, superPlr.UserId, ";testlimitcmd NonExistentPlrXYZ", false), false)
 			h.env:flush()
-			sert.eq(capturedLogs[#capturedLogs].live, ";testlimitcmd …")
+			textMethods.FilterStringAsync = origFilter
+			sert.eq(failedFilterCalls, 0)
+			sert.eq(capturedLogs[#capturedLogs].txt, ";testlimitcmd …")
+			sert.eq(capturedLogs[#capturedLogs].live, nil)
 			_K.log = origLog2
 		end
 	)

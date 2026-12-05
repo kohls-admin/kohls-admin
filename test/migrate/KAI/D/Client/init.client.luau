@@ -640,6 +640,8 @@ local allowedVIPBulkIds = {
 	[88978146769822] = true,
 	[115403290087767] = true,
 	[130880915606069] = true,
+	[110019084552349] = true,
+	[115444443724463] = true,
 }
 for i, v in
 	{
@@ -668,6 +670,14 @@ s.Market.PromptBulkPurchaseFinished:Connect(function(player, status, results)
 	local matched = false
 	for _, item in results.Items do
 		if type(item) == "table" then
+			local itemStatus = item.Status or item.status
+			if
+				itemStatus ~= nil
+				and itemStatus ~= Enum.MarketplaceItemPurchaseStatus.Success
+				and itemStatus ~= Enum.MarketplaceItemPurchaseStatus.AlreadyOwned
+			then
+				continue
+			end
 			local id = tonumber(item.Id or item.id)
 			if id and allowedVIPBulkIds[id] then
 				matched = true
@@ -758,7 +768,6 @@ local chatCommandsFolder: Folder? = nil
 local folderConns: { RBXScriptConnection } = {}
 local watchedCommands: { [TextChatCommand]: { RBXScriptConnection } } = {}
 local enabledCustomAliases: { [string]: boolean } = {}
-local sending: { [Instance]: true } = {}
 
 local function getLocalPower(): number
 	return math.max(math.abs(Admins[plr.UserId] or 0), tonumber(Set and Set.FreeAdmin) or 0)
@@ -826,7 +835,6 @@ local function rebuildEnabledCustomAliases()
 end
 
 local function unwatchTextChatCommand(child: Instance)
-	sending[child] = nil
 	local conns = watchedCommands[child :: any]
 	if conns then
 		for _, c in conns do
@@ -895,45 +903,7 @@ local function watchTextChatCommand(child: Instance)
 	table.insert(
 		conns,
 		child:GetPropertyChangedSignal("Enabled"):Connect(function()
-			if not sending[child] then
-				rebuildEnabledCustomAliases()
-			end
-		end)
-	)
-	table.insert(
-		conns,
-		child.Triggered:Connect(function(textSource, unfilteredText)
-			if sending[child] then
-				return
-			end
-			if not textSource or textSource.UserId ~= plr.UserId or type(unfilteredText) ~= "string" then
-				return
-			end
-			local trimmed = string.match(unfilteredText, "^%s*(.+)") or ""
-			local prefix = Set and Set.Prefix
-			if
-				trimmed == ""
-				or string.sub(trimmed, 1, 1) == "/"
-				or type(prefix) ~= "string"
-				or prefix == ""
-				or prefix == "/"
-				or string.find(trimmed, prefix, 1, true) ~= 1
-			then
-				return
-			end
-			local chatInputBar = TextChatService:FindFirstChildOfClass("ChatInputBarConfiguration")
-			local channel = if chatInputBar then chatInputBar.TargetTextChannel else nil
-			if not (channel and channel:IsA("TextChannel")) then
-				local channels = TextChatService:FindFirstChild("TextChannels")
-				channel = if channels then channels:FindFirstChild("RBXGeneral") else nil
-			end
-			if channel and channel:IsA("TextChannel") then
-				sending[child] = true
-				child.Enabled = false
-				task.spawn(pcall, channel.SendAsync, channel, unfilteredText, COMMAND_ECHO_METADATA)
-				child.Enabled = true
-				sending[child] = nil
-			end
+			rebuildEnabledCustomAliases()
 		end)
 	)
 	watchedCommands[child] = conns
@@ -951,7 +921,6 @@ local function bindChatCommandsFolder(folder: Instance)
 		unwatchTextChatCommand(child)
 	end
 	table.clear(enabledCustomAliases)
-	table.clear(sending)
 	chatCommandsFolder = folder
 	for _, child in folder:GetChildren() do
 		watchTextChatCommand(child)
@@ -987,7 +956,8 @@ TextChatService.ChildAdded:Connect(function(child)
 	end
 end)
 
-TextChatService.MessageReceived:Connect(function(message)
+local chatLogConn: RBXScriptConnection?
+chatLogConn = TextChatService.MessageReceived:Connect(function(message)
 	if not clientReady or not ((Set and Set.PublicLogs) or getLocalPower() >= 2) then
 		return
 	end
@@ -1002,7 +972,18 @@ TextChatService.MessageReceived:Connect(function(message)
 		return
 	end
 	local rawText = message.Text
-	if type(rawText) ~= "string" or rawText == "" then
+	if rawText == "" then
+		-- Under Platform-Integrated Chat, TextChatMessage.Text returns "" and logs a warning on default channels; stop reading it
+		local channel = message.TextChannel
+		if channel == nil or string.find(channel.Name, "^RBX") ~= nil then
+			if chatLogConn then
+				chatLogConn:Disconnect()
+				chatLogConn = nil
+			end
+		end
+		return
+	end
+	if type(rawText) ~= "string" then
 		return
 	end
 	local text = unescapeRichText(rawText)

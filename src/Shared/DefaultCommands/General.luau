@@ -90,55 +90,70 @@ local function startVote(context, players: { Player }, text: string, given: { st
 		return "No players to poll."
 	end
 
-	local id, err, delivered = _K.Chat.send(context, "vote", rawQuestion, uniquePlayers)
+	local sender = context.fromPlayer or (context.from and _K.Service.Players:GetPlayerByUserId(context.from))
+	if not (sender and sender.Parent) then
+		return "Message commands must be run by a player in this server."
+	end
+
+	local reachesOther = false
+	for _, player in uniquePlayers do
+		if player ~= sender then
+			reachesOther = true
+			break
+		end
+	end
+
+	-- batch the question and all custom options into one FilterStringAsync call
+	local batch = table.create(1 + (if options then #options else 0))
+	batch[1] = rawQuestion
+	if options then
+		for index, option in options do
+			batch[index + 1] = option
+		end
+	end
+
+	local okFilter, filteredBatch, token
+	if reachesOther then
+		okFilter, filteredBatch, token = _K.Chat.filterBroadcast(sender.UserId, batch, false)
+	else
+		okFilter, filteredBatch = _K.Chat.filterBatch(sender.UserId, batch)
+	end
+	if not okFilter then
+		return filteredBatch
+	end
+	local filteredList = filteredBatch :: { string }
+	local filteredQuestion = filteredList[1]
+
+	local id, err, delivered = _K.Chat.send(
+		{ preFiltered = true, from = sender.UserId, fromPlayer = sender },
+		"vote",
+		filteredQuestion,
+		uniquePlayers
+	)
 	if not id then
+		_K.Chat.refundCooldown(sender.UserId, token)
 		return err
 	elseif err and context.fromPlayer and context.fromPlayer.Parent then
 		_K.Remote.Notify:Fire(context.fromPlayer, { Text = err })
 	end
 	uniquePlayers = delivered or uniquePlayers
 
-	local function clean(value: string): (string, string)
-		local filtered = _K.Util.String.filterForBroadcast(value, context.from)
-		return _K.Chat.restoreRichText(_K.Util.String.escapeRichText(filtered)), filtered
-	end
-
 	local labels = table.create(count)
 	local filteredOptions
 	if options then
 		filteredOptions = table.create(count)
-		local filters = _K.Util.Tasks.new()
-		for index, option in options do
-			filters:add(function()
-				labels[index], filteredOptions[index] = clean(option)
-			end)
-		end
-		filters:wait()
 		for index = 1, count do
-			labels[index] = labels[index] or "…"
-			filteredOptions[index] = filteredOptions[index] or "…"
+			local filteredOpt = filteredList[index + 1] or "…"
+			filteredOptions[index] = filteredOpt
+			labels[index] = _K.Chat.restoreRichText(_K.Util.String.escapeRichText(filteredOpt))
 		end
 	else
 		table.move(VOTE_YES_NO, 1, count, 1, labels)
 	end
 
-	local reachesOther = false
-	for _, player in uniquePlayers do
-		if player ~= context.fromPlayer then
-			reachesOther = true
-			break
-		end
-	end
-
-	-- Chat.send already filtered the question into context.args[2] when rawArg matched; otherwise filter once
-	local questionArg = context.args and context.args[2]
-	local filteredQuestion = if questionArg
-			and questionArg.filtered
-			and questionArg.parsedArgs
-		then questionArg.parsedArgs[1]
-		else _K.Util.String.filterForBroadcast(rawQuestion, context.from)
 	question = _K.Chat.restoreRichText(_K.Util.String.escapeRichText(filteredQuestion))
 
+	local questionArg = context.args and context.args[2]
 	if questionArg and questionArg.rawType and questionArg.rawType.freeText then
 		questionArg.parsedArgs = { filteredQuestion }
 		questionArg.filtered = true
@@ -824,16 +839,14 @@ return {
 					end
 				elseif not context.global then
 					if #players > 0 then
-						if not context._K.Chat.canUserChat(context.from) then
-							return "User cannot chat"
+						local okFilter, filteredList = context._K.Chat.filterBroadcast(context.from, { title }, false)
+						if not okFilter then
+							return filteredList
 						end
-						local err = context._K.Chat.cooldown(context.from)
-						if err then
-							return err
-						end
-						title = context._K.Util.String.filterForBroadcast(title, context.from)
+						title = (filteredList :: { string })[1]
 						if context.args[2] then
 							context.args[2].parsedArgs = { title }
+							context.args[2].filtered = true
 							context.args[2].redactLog = false
 						end
 					end

@@ -114,15 +114,20 @@ return {
 		},
 
 		run = function(context, userIds, duration: number?, reason: string?)
-			if not context._K.Auth.hasRestrictedRole(context.from) then
+			if
+				not context._K.Auth.hasRestrictedRole(context.from)
+				or not context._K.Auth.hasPermission(context.from, "banasync")
+			then
 				duration = 0
 			end
 
-			if type(reason) == "string" then
-				reason = string.sub(reason, 1, 400) -- banasync limit
+			local hadReason = type(reason) == "string" and reason ~= ""
+			if hadReason then
+				reason = string.sub(reason :: string, 1, 400) -- banasync limit
 				-- ban reasons are user text other admins can see
 				if not context.global then
-					reason = context._K.Chat.limitReason(context.from, reason)
+					local crossServer = duration ~= nil and duration ~= 0
+					reason = context._K.Chat.limitReason(context.from, reason, crossServer)
 				end
 				if reason and context.args[3] then
 					context.args[3].parsedArgs = { reason }
@@ -130,11 +135,13 @@ return {
 						context.args[3].filtered = true
 					end
 					context.args[3].redactLog = false
+				elseif context.args[3] then
+					context.args[3].parsedArgs = { "…" }
+					context.args[3].filtered = true
+					context.args[3].redactLog = false
 				end
-			end
-
-			if not context._K.Auth.hasPermission(context.from, "banasync") then
-				duration = 0
+			elseif reason == "" then
+				reason = nil
 			end
 
 			local term = if not duration or duration == 0
@@ -245,15 +252,20 @@ return {
 			},
 		},
 		run = function(context, players, reason: string?)
+			local hadReason = type(reason) == "string" and reason ~= ""
 			-- kick reasons are user text the kicked players see
 			if not context.global then
-				reason = context._K.Chat.limitReason(context.from, reason)
+				reason = context._K.Chat.limitReason(context.from, reason, false)
 			end
 			if reason and context.args[2] then
 				context.args[2].parsedArgs = { reason }
 				if not context.global then
 					context.args[2].filtered = true
 				end
+				context.args[2].redactLog = false
+			elseif hadReason and context.args[2] then
+				context.args[2].parsedArgs = { "…" }
+				context.args[2].filtered = true
 				context.args[2].redactLog = false
 			end
 			for _, player in players do
@@ -341,7 +353,8 @@ return {
 			local muted = {}
 			local _ = _K.Service.TextChat.DescendantAdded:Connect(function(descendant)
 				if descendant:IsA("TextSource") then
-					if muted[descendant.UserId] then
+					if muted[descendant.UserId] and descendant.CanSend then
+						descendant:SetAttribute("_KCouldSend", true)
 						descendant.CanSend = false
 					end
 				end
@@ -352,25 +365,8 @@ return {
 		end,
 		run = function(context, players)
 			for _, player in players do
-				local con = context._K.Data.muted[player.UserId]
-				if con then
-					con:Disconnect()
-				end
-
 				context.env.remote:Fire(player, true)
-
-				context.env.muted[player.UserId] = context._K.Service.TextChat.DescendantAdded:Connect(
-					function(descendant)
-						if
-							descendant:IsA("TextSource")
-							and descendant.UserId == player.UserId
-							and descendant.CanSend
-						then
-							descendant:SetAttribute("_KCouldSend", true)
-							descendant.CanSend = false
-						end
-					end
-				)
+				context.env.muted[player.UserId] = true
 
 				for _, descendant in context._K.Service.TextChat:GetDescendants() do
 					if descendant:IsA("TextSource") and descendant.UserId == player.UserId and descendant.CanSend then
@@ -402,7 +398,7 @@ return {
 		run = function(context, players)
 			for _, player in players do
 				local con = context._K.Data.muted[player.UserId]
-				if con then
+				if typeof(con) == "RBXScriptConnection" then
 					con:Disconnect()
 				end
 				context._K.Data.muted[player.UserId] = nil
@@ -539,7 +535,7 @@ return {
 				description = "The player(s) whose DisplayName to change.",
 			},
 			{
-				type = "string",
+				type = "rawString",
 				name = "DisplayName",
 				description = "The DisplayName string to use.",
 				optional = true,
@@ -620,9 +616,14 @@ return {
 
 			if displayName and #players > 0 then
 				if not context.global then
-					local err = context._K.Chat.cooldown(context.from)
-					if err then
-						return err
+					local okFilter, filteredList = context._K.Chat.filterBroadcast(context.from, { displayName }, false)
+					if not okFilter then
+						return filteredList
+					end
+					displayName = (filteredList :: { string })[1]
+					if context.args[2] then
+						context.args[2].parsedArgs = { displayName }
+						context.args[2].filtered = true
 					end
 				end
 				if context.args[2] then
@@ -996,97 +997,100 @@ return {
 				target = UI.signal(nil),
 			}
 
-			local function hasCommand()
-				_K.client.rank()
-				local command = _K.Registry.commands[env.command()]
-				return command and command.LocalPlayerAuthorized
-			end
-
-			local function hasTarget()
-				return env.target() ~= nil
-			end
-
-			local function itemSize()
-				return UDim2.new(1, 0, 0, UI.Theme.FontSize() + UI.Theme.Padding().Offset)
-			end
-
-			local function scrollerItemSize()
-				return UDim2.new(1, 0, 0, UI.Theme.FontSize() + UI.Theme.PaddingDouble().Offset)
-			end
-
-			local scroller = UI.new "ScrollerFast" {
-				List = {},
-				Enabled = true,
-				FilterInput = true,
-				Visible = true,
-				CreateItem = function(self)
-					local item
-					item = UI.new "ListItem" {
-						ContentAutomaticSize = false,
-						Size = itemSize,
-
-						UI.new "Button" {
-							AnchorPoint = Vector2.new(1, 0),
-							Icon = UI.Theme.Image.Add,
-							IconRightAlign = true,
-							IconProperties = {
-								Size = UDim2.fromScale(0.625, 0.625),
-							},
-							Position = UDim2.new(1, 0),
-							Size = UDim2.new(1, 0, 1, 0),
-							SizeConstraint = Enum.SizeConstraint.RelativeYY,
-							Visible = hasCommand,
-
-							Activated = function()
-								local cmd = `{_K.getCommandPrefix()}{env.command:peek()} me {item.tool}`
-								_K.Process.runCommands(_K, _K.LocalPlayer.UserId, cmd)
-							end,
-						},
-
-						UI.new "Button" {
-							AnchorPoint = Vector2.new(1, 0),
-							Icon = UI.Theme.Image.Close_Bold,
-							IconRightAlign = true,
-							IconProperties = {
-								Size = UDim2.fromScale(0.5, 0.5),
-							},
-							Position = UDim2.new(1, 0),
-							Size = UDim2.new(1, 0, 1, 0),
-							SizeConstraint = Enum.SizeConstraint.RelativeYY,
-							Visible = hasTarget,
-
-							Activated = function()
-								if env.target:peek() then
-									_K.Remote.RemoveTool:Fire(env.target:peek(), item.tool)
-									-- TODO: refresh list
-								end
-							end,
-						},
-					}
-					item._content.AutomaticSize = Enum.AutomaticSize.None
-					item._content.Size = UDim2.new()
-
-					return item
-				end,
-				RenderItem = function(self, item, tool)
-					item.tool = tool
-					item.Text(if tool == "all" then "all (All Tools)" else tool)
-				end,
-				ItemSize = scrollerItemSize,
-			}
-
-			UI.edit(scroller._scroller)({
-				UI.flex("fill"),
-			})
-
-			UI.edit(scroller._instance)({
-				UI.padding(UDim.new(0, 1)),
-			})
-
-			task.defer(function()
-				while not _K.client do
-					task.wait()
+			local built = false
+			local function ensureBuilt()
+				if built then
+					return
 				end
+				built = true
+
+				local function hasCommand()
+					_K.client.rank()
+					local command = _K.Registry.commands[env.command()]
+					return command and command.LocalPlayerAuthorized
+				end
+
+				local function hasTarget()
+					return env.target() ~= nil
+				end
+
+				local function itemSize()
+					return UDim2.new(1, 0, 0, UI.Theme.FontSize() + UI.Theme.Padding().Offset)
+				end
+
+				local function scrollerItemSize()
+					return UDim2.new(1, 0, 0, UI.Theme.FontSize() + UI.Theme.PaddingDouble().Offset)
+				end
+
+				local scroller = UI.new "ScrollerFast" {
+					List = {},
+					Enabled = true,
+					FilterInput = true,
+					Visible = true,
+					CreateItem = function(self)
+						local item
+						item = UI.new "ListItem" {
+							ContentAutomaticSize = false,
+							Size = itemSize,
+
+							UI.new "Button" {
+								AnchorPoint = Vector2.new(1, 0),
+								Icon = UI.Theme.Image.Add,
+								IconRightAlign = true,
+								IconProperties = {
+									Size = UDim2.fromScale(0.625, 0.625),
+								},
+								Position = UDim2.new(1, 0),
+								Size = UDim2.new(1, 0, 1, 0),
+								SizeConstraint = Enum.SizeConstraint.RelativeYY,
+								Visible = hasCommand,
+
+								Activated = function()
+									local cmd = `{_K.getCommandPrefix()}{env.command:peek()} me {item.tool}`
+									_K.Process.runCommands(_K, _K.LocalPlayer.UserId, cmd)
+								end,
+							},
+
+							UI.new "Button" {
+								AnchorPoint = Vector2.new(1, 0),
+								Icon = UI.Theme.Image.Close_Bold,
+								IconRightAlign = true,
+								IconProperties = {
+									Size = UDim2.fromScale(0.5, 0.5),
+								},
+								Position = UDim2.new(1, 0),
+								Size = UDim2.new(1, 0, 1, 0),
+								SizeConstraint = Enum.SizeConstraint.RelativeYY,
+								Visible = hasTarget,
+
+								Activated = function()
+									if env.target:peek() then
+										_K.Remote.RemoveTool:Fire(env.target:peek(), item.tool)
+										-- TODO: refresh list
+									end
+								end,
+							},
+						}
+						item._content.AutomaticSize = Enum.AutomaticSize.None
+						item._content.Size = UDim2.new()
+
+						return item
+					end,
+					RenderItem = function(self, item, tool)
+						item.tool = tool
+						item.Text(if tool == "all" then "all (All Tools)" else tool)
+					end,
+					ItemSize = scrollerItemSize,
+				}
+
+				UI.edit(scroller._scroller)({
+					UI.flex("fill"),
+				})
+
+				UI.edit(scroller._instance)({
+					UI.padding(UDim.new(0, 1)),
+				})
+
 				UI.new "Button" {
 					Parent = scroller,
 					Label = "<b>Remove all tools</b>",
@@ -1100,7 +1104,9 @@ return {
 					Size = scrollerItemSize,
 					TextXAlignment = Enum.TextXAlignment.Left,
 					Visible = function()
-						_K.client.rank()
+						if _K.client then
+							_K.client.rank()
+						end
 						local command = _K.Registry.commands[env.removeCommand()]
 						return command and command.LocalPlayerAuthorized
 					end,
@@ -1111,21 +1117,33 @@ return {
 						_K.Process.runCommands(_K, _K.LocalPlayer.UserId, cmd)
 					end,
 				}
-			end)
 
-			env.scroller = scroller
-			env.window = UI.new "Window" {
-				Parent = UI.LayerTopInset,
-				Icon = "rbxassetid://71961243872230",
-				Title = "Tools",
-				Exitable = true,
-				Position = UDim2.new(0.5, -128, 0.5, -128),
-				Size = UDim2.new(0, 256, 0, 256),
+				rawset(env, "scroller", scroller)
+				rawset(
+					env,
+					"window",
+					UI.new "Window" {
+						Parent = UI.LayerTopInset,
+						Icon = "rbxassetid://71961243872230",
+						Title = "Tools",
+						Exitable = true,
+						Position = UDim2.new(0.5, -128, 0.5, -128),
+						Size = UDim2.new(0, 256, 0, 256),
 
-				scroller,
-			}
+						scroller,
+					}
+				)
+			end
 
-			return env
+			return setmetatable(env, {
+				__index = function(self, key)
+					if key == "window" or key == "scroller" then
+						ensureBuilt()
+						return rawget(self, key)
+					end
+					return nil
+				end,
+			})
 		end,
 		env = function(_K)
 			local remote = _K.Remote.RemoveTool
@@ -1324,34 +1342,59 @@ return {
 			},
 		},
 		env = function(_K)
-			local env = {}
+			local env: { sword: Tool?, ensureSword: (() -> Tool?)? } = {}
+			local loading = false
+			local waiters: { thread } = {}
 
-			task.defer(function()
-				local ok, model = _K.Util.Retry(_K.Service.Insert.LoadAsset, 5, 2, _K.Service.Insert, 47433)
-				local sword = ok and model and model:FindFirstChildOfClass("Tool")
-				if not sword then
-					if ok and model then
-						model:Destroy()
-					end
-					warn(`Sword failed to load, sword command won't work!`)
-					return
+			env.ensureSword = function(): Tool?
+				if env.sword then
+					return env.sword
 				end
-				sword.Parent = _K.Service.ServerStorage
-				model:Destroy()
-				env.sword = sword
-			end)
+				if loading then
+					table.insert(waiters, coroutine.running())
+					return coroutine.yield()
+				end
+				loading = true
+				local okLoad, loadErr = pcall(function()
+					local ok, model = _K.Util.Retry(_K.Service.Insert.LoadAsset, 5, 2, _K.Service.Insert, 47433)
+					local sword = ok and model and model:FindFirstChildOfClass("Tool")
+					if not sword then
+						if ok and model then
+							model:Destroy()
+						end
+						warn(`Sword failed to load, sword command won't work!`)
+					else
+						sword.Parent = _K.Service.ServerStorage
+						model:Destroy()
+						env.sword = sword
+					end
+				end)
+				loading = false
+				if not okLoad then
+					warn(`Sword failed to load: {loadErr}`)
+				end
+				local pending = table.clone(waiters)
+				table.clear(waiters)
+				for _, thread in pending do
+					if coroutine.status(thread) == "suspended" then
+						task.spawn(thread, env.sword)
+					end
+				end
+				return env.sword
+			end
 
 			return env
 		end,
 
 		run = function(context, players)
-			if not context.env.sword then
+			local sword = context.env.sword or context.env.ensureSword()
+			if not sword then
 				return "Sword failed to load."
 			end
 			for _, player in players do
 				local backpack = player:FindFirstChildOfClass("Backpack")
 				if backpack then
-					context.env.sword:Clone().Parent = backpack
+					sword:Clone().Parent = backpack
 				end
 			end
 		end,
@@ -3188,21 +3231,19 @@ return {
 							matchedStat, appliedValue = child.Name, tostring(child.Value)
 						elseif child:IsA("StringValue") and not cooldownError then
 							matchedStat = matchedStat or child.Name
-							-- text stats are shown to everyone, so they are rate limited; other stats still apply
+							-- text stats are shown to everyone, so reserve cooldown before filtering when multi-user
 							if not filteredValue then
 								if not context.global then
-									if not context._K.Chat.canUserChat(context.from) then
-										cooldownError = "User cannot chat"
+									local okFilter, filteredList =
+										context._K.Chat.filterBroadcast(context.from, { value }, false)
+									if not okFilter then
+										cooldownError = filteredList :: string
 										continue
 									end
-									cooldownError = context._K.Chat.cooldown(context.from)
-									if cooldownError then
-										continue
-									end
+									filteredValue = (filteredList :: { string })[1]
+								else
+									filteredValue = value
 								end
-								filteredValue = if context.global
-									then value
-									else context._K.Util.String.filterForBroadcast(value, context.from)
 							end
 							child.Value = filteredValue
 							appliedValue = filteredValue
@@ -3216,6 +3257,7 @@ return {
 			end
 			if appliedValue ~= nil and context.args[3] then
 				context.args[3].parsedArgs = { appliedValue }
+				context.args[3].filtered = true
 				context.args[3].redactLog = false
 			end
 			return cooldownError
@@ -3354,7 +3396,7 @@ return {
 		},
 		args = {
 			{
-				type = "string",
+				type = "rawString",
 				name = "Name",
 				description = "The name of the new team.",
 			},
@@ -3416,9 +3458,20 @@ return {
 			end
 
 			if not context.global then
-				local err = context._K.Chat.cooldown(context.from)
-				if err then
-					return err
+				local okFilter, filteredList = context._K.Chat.filterBroadcast(context.from, { name }, false)
+				if not okFilter then
+					return filteredList
+				end
+				name = (filteredList :: { string })[1]
+				local filteredLower = string.lower(name)
+				for _, existing in context._K.Service.Teams:GetTeams() do
+					if string.lower(existing.Name) == filteredLower then
+						return `Team "{existing.Name}" already exists.`
+					end
+				end
+				if context.args[1] then
+					context.args[1].parsedArgs = { name }
+					context.args[1].filtered = true
 				end
 			end
 			if context.args[1] then
@@ -3455,7 +3508,7 @@ return {
 				description = "The team to edit.",
 			},
 			{
-				type = "string",
+				type = "rawString",
 				name = "Name",
 				description = "The new name of the team.",
 			},
@@ -3490,9 +3543,20 @@ return {
 				end
 
 				if name ~= team.Name and not context.global then
-					local err = context._K.Chat.cooldown(context.from)
-					if err then
-						return err
+					local okFilter, filteredList = context._K.Chat.filterBroadcast(context.from, { name }, false)
+					if not okFilter then
+						return filteredList
+					end
+					name = (filteredList :: { string })[1]
+					local filteredLower = string.lower(name)
+					for _, existing in context._K.Service.Teams:GetTeams() do
+						if existing ~= team and string.lower(existing.Name) == filteredLower then
+							return `Team "{existing.Name}" already exists.`
+						end
+					end
+					if context.args[2] then
+						context.args[2].parsedArgs = { name }
+						context.args[2].filtered = true
 					end
 				end
 				if context.args[2] then
