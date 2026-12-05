@@ -1,6 +1,31 @@
 local _K = nil
 
-local function parseMember(input: string, self: any): string?
+local function sortPartials(a, b)
+	return a.name < b.name or (a.name == b.name and a.id < b.id)
+end
+
+local function tryCandidates(self, lists, resolve)
+	local targetLimits = self._K.Data.targetLimits
+	local from = self.command.from
+	local savedCount = targetLimits[from]
+	local firstErr
+	for _, list in lists do
+		for _, candidate in list do
+			targetLimits[from] = savedCount
+			local target, err = resolve(candidate)
+			if target then
+				return target
+			end
+			if firstErr == nil then
+				firstErr = err
+			end
+		end
+	end
+	targetLimits[from] = savedCount
+	return nil, firstErr
+end
+
+local function parseMember(input: string, self: any): (string?, string?)
 	local query = string.lower(input)
 	local fromString = tostring(self.command.from)
 
@@ -8,23 +33,33 @@ local function parseMember(input: string, self: any): string?
 		return self._K.Auth.targetUserArgument(self, self.command.from, fromString)
 	end
 
-	local partial, partialName
+	local exactId = if _K.Data.members[input] then input elseif _K.Data.members[query] then query else nil
+	if exactId then
+		return self._K.Auth.targetUserArgument(self, tonumber(exactId) :: number, exactId)
+	end
+
+	local exacts, partials = {}, {}
 	for id, member in _K.Data.members do
 		-- names are fetched asynchronously, new members don't have one yet
 		local name = string.lower(member.name or id)
 		if id == query or name == query then
-			return self._K.Auth.targetUserArgument(self, tonumber(id) :: number, id)
-		end
-		if string.find(name, query, 1, true) == 1 then
-			if not partial or name < partialName or (name == partialName and id < partial) then
-				partial = id
-				partialName = name
-			end
+			table.insert(exacts, { name = name, id = id })
+		elseif string.find(name, query, 1, true) == 1 then
+			table.insert(partials, { name = name, id = id })
 		end
 	end
 
-	if partial then
-		return self._K.Auth.targetUserArgument(self, tonumber(partial) :: number, partial)
+	if #exacts > 0 then
+		table.sort(exacts, sortPartials)
+		return tryCandidates(self, { exacts }, function(candidate)
+			return self._K.Auth.targetUserArgument(self, tonumber(candidate.id) :: number, candidate.id)
+		end)
+	end
+	if #partials > 0 then
+		table.sort(partials, sortPartials)
+		return tryCandidates(self, { partials }, function(candidate)
+			return self._K.Auth.targetUserArgument(self, tonumber(candidate.id) :: number, candidate.id)
+		end)
 	end
 
 	return nil, "Invalid member"

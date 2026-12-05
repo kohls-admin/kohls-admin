@@ -140,6 +140,32 @@ local function baseSuggestions(text, from, definition, userType: boolean?)
 	return names
 end
 
+local function tryCandidates(self, lists, resolve)
+	local targetLimits = self._K.Data.targetLimits
+	local from = self.command.from
+	local savedCount = targetLimits[from]
+	local seen = {}
+	local firstErr
+	for _, list in lists do
+		for _, candidate in list do
+			if seen[candidate] then
+				continue
+			end
+			seen[candidate] = true
+			targetLimits[from] = savedCount
+			local target, err = resolve(candidate)
+			if target then
+				return target
+			end
+			if firstErr == nil then
+				firstErr = err
+			end
+		end
+	end
+	targetLimits[from] = savedCount
+	return nil, firstErr
+end
+
 local function parseIndividual(arg, self, userType)
 	if arg == "" or arg == "me" then
 		return self._K.Auth.targetUserArgument(self, self.command.from, self.command.fromPlayer)
@@ -155,36 +181,41 @@ local function parseIndividual(arg, self, userType)
 
 	table.sort(players, sortPlayers)
 
-	local partial
+	local partials = {}
 	for _, player in players do
 		local name = string.lower(player.Name)
 		if name == arg then
 			return self._K.Auth.targetUserArgument(self, player.UserId, player)
 		end
-		if not partial and string.find(name, arg :: string, 1, true) == 1 then
-			partial = player
+		if string.find(name, arg :: string, 1, true) == 1 then
+			table.insert(partials, player)
 		end
 	end
 
+	local displayExacts, displayPartials = {}, {}
 	for _, player in players do
 		local displayName = string.lower(player.DisplayName)
 		local kDisplay = if userType then "" else string.lower(player:GetAttribute("_KDisplayName") or "")
 		if displayName == arg or kDisplay == arg then
-			return self._K.Auth.targetUserArgument(self, player.UserId, player)
-		end
-		if
-			not partial
-			and (
-				string.find(displayName, arg :: string, 1, true) == 1
-				or (string.find(kDisplay, arg :: string, 1, true) == 1)
-			)
+			table.insert(displayExacts, player)
+		elseif
+			string.find(displayName, arg :: string, 1, true) == 1
+			or string.find(kDisplay, arg :: string, 1, true) == 1
 		then
-			partial = player
+			table.insert(displayPartials, player)
 		end
 	end
 
-	if partial then
-		return self._K.Auth.targetUserArgument(self, partial.UserId, partial)
+	if #displayExacts > 0 then
+		return tryCandidates(self, { displayExacts }, function(player)
+			return self._K.Auth.targetUserArgument(self, player.UserId, player)
+		end)
+	end
+
+	if #partials > 0 or #displayPartials > 0 then
+		return tryCandidates(self, { partials, displayPartials }, function(player)
+			return self._K.Auth.targetUserArgument(self, player.UserId, player)
+		end)
 	end
 
 	return nil, "Invalid player"

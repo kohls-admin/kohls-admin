@@ -1223,10 +1223,15 @@ describe("DefaultTypes · Tool", function()
 			sert.eq(table.find(parsedModAll, modHammer) ~= nil, true)
 			sert.eq(table.find(parsedModAll, publicWand) ~= nil, true)
 
-			-- Server suggestions respect restrictions
-			local modSugs = toolType.suggestions("", 20)
+			-- Server suggestions respect restrictions and format "all" with "(All Tools)"
+			local modSugs, modInstances = toolType.suggestions("", 20)
+			sert.eq(modSugs[1], { "all", "all (All Tools)" })
 			sert.eq(table.find(modSugs, "Sword"), nil)
 			sert.eq(table.find(modSugs, "ModHammer") ~= nil, true)
+			local queried = _K.Util.Suggest.query("all", modSugs, modInstances)
+			sert.eq(queried[1][1], "all")
+			sert.eq(queried[1][2], "all (All Tools)")
+			sert.eq(_K.Registry.types.allTools.suggestions, { { "all", "all (All Tools)" } })
 
 			-- Role add/remove re-syncs filtered Remote.Tools payloads (and clears when losing tools command)
 			local synced: { any } = {}
@@ -1267,6 +1272,57 @@ describe("DefaultTypes · Tool", function()
 			local _ = { vipUser, fullAdminUser, creatorUser, freeUser }
 		end
 	)
+
+	test("syncs give-only roles and re-broadcasts on dynamic tool add, _K_Roles change, and destroy", function()
+		local h, _K = newMountedK()
+		_K.ready = true
+		_K.Data.roles.giver = {
+			_key = "giver",
+			_rank = 1,
+			name = "Giver",
+			color = "#0f0",
+			commands = { give = true },
+			groups = {},
+			permissions = {},
+		}
+		local giver = h.env:addPlayer(55, "GiveOnly")
+		_K.Auth.userRoleAdd(55, "giver")
+
+		local synced: { any } = {}
+		local spyFire = sert.spy(_K.Remote.Tools, "Fire", function(_self, player, data)
+			table.insert(synced, { player = player, data = data })
+		end)
+
+		local dynTool = h.env.Instance.new("Tool")
+		dynTool.Name = "DynBlaster"
+		dynTool.Parent = _K.Service.ServerStorage
+		h.env:step(0.25)
+
+		sert.eq(#synced >= 1, true)
+		sert.eq(synced[#synced].player, giver)
+		sert.eq(synced[#synced].data, { { Name = "DynBlaster" } })
+
+		table.clear(synced)
+		dynTool:SetAttribute("_K_Roles", "vip")
+		h.env:step(0.25)
+		sert.eq(#synced >= 1, true)
+		sert.eq(synced[#synced].player, giver)
+		sert.eq(synced[#synced].data, {})
+
+		table.clear(synced)
+		dynTool:SetAttribute("_K_Roles", "giver")
+		h.env:step(0.25)
+		sert.eq(#synced >= 1, true)
+		sert.eq(synced[#synced].data, { { Name = "DynBlaster" } })
+
+		table.clear(synced)
+		dynTool:Destroy()
+		h.env:step(0.25)
+		sert.eq(#synced >= 1, true)
+		sert.eq(synced[#synced].data, {})
+
+		spyFire:restore()
+	end)
 end)
 
 describe("DefaultTypes · Command", function()
@@ -2886,6 +2942,190 @@ describe("DefaultTypes · Player, UserId & Prefix Matchers", function()
 			})
 			sert.eq(Data.emoteItemFromId[9001].owned, true)
 			sert.eq(Data.emoteItemFromId[9001].animationId, 55555)
+		end
+	)
+
+	test(
+		"Ban, Member, and Player prefix matches skip unauthorized siblings without double-counting targetLimits",
+		function()
+			local h, _K, Argument = newMountedK()
+			local banType = _K.Registry.types.ban
+
+			local mod = h.env:addPlayer(20, "ModCaller")
+			mod:SetAttribute("_KRolesLoaded", true)
+			_K.Auth.userRoleAdd(20, "mod")
+
+			local admin = h.env:addPlayer(30, "Alex")
+			admin:SetAttribute("_KRolesLoaded", true)
+			_K.Auth.userRoleAdd(30, "admin")
+
+			local regular = h.env:addPlayer(40, "AlexJunior")
+			regular:SetAttribute("_KRolesLoaded", true)
+			_K.Auth.userRoleAdd(40, "vip")
+
+			-- Ban prefix shadowing: "Alice" is a saved ban, "Alice2" is a server ban
+			_K.Data.bans["701"] = { "Alice", "perm", -1, 30 }
+			_K.Data.bans["702"] = { "Alice2", "temp", nil, 20 }
+
+			local banArg = Argument.new(makeCommandContext(_K, 20), { type = "ban", name = "Ban" }, 1, "ali")
+			local okBan, parsedBan = banArg:prepare()
+			sert.eq(okBan, true)
+			sert.eq(parsedBan, "702")
+			sert.eq(_K.Data.targetLimits[20], 1)
+
+			-- Exact match on saved ban still reports permission error
+			local banExact = Argument.new(makeCommandContext(_K, 20), { type = "ban", name = "Ban" }, 1, "alice")
+			local okBanExact, errBanExact = banExact:prepare()
+			sert.eq(okBanExact, false)
+			sert.eq(errBanExact.message, "No permission to unban saved bans")
+
+			-- Ban suggestions filter saved bans for non-banasync callers
+			local modBanSugs = banType.suggestions("", 20)
+			local hasSaved, hasServer = false, false
+			for _, entry in modBanSugs do
+				if type(entry[1]) == "table" then
+					if table.find(entry[1], "701") then
+						hasSaved = true
+					elseif table.find(entry[1], "702") then
+						hasServer = true
+					end
+				end
+			end
+			sert.eq(hasSaved, false)
+			sert.eq(hasServer, true)
+
+			-- Member prefix shadowing with lowerRank: skips higher-rank "Alex" and resolves "AlexJunior"
+			_K.Data.members["30"].name = "Alex"
+			_K.Data.members["40"].name = "AlexJunior"
+			local memberArg = Argument.new(
+				makeCommandContext(_K, 20),
+				{ type = "member", name = "Member", lowerRank = true, skipOfflineRank = true },
+				1,
+				"ale"
+			)
+			local okMember, parsedMember = memberArg:prepare()
+			sert.eq(okMember, true)
+			sert.eq(parsedMember, "40")
+			sert.eq(_K.Data.targetLimits[20], 1)
+
+			-- Player prefix shadowing with lowerRank: skips higher-rank "Alex" and resolves "AlexJunior"
+			local playerArg = Argument.new(
+				makeCommandContext(_K, 20),
+				{ type = "player", name = "Player", lowerRank = true },
+				1,
+				"ale"
+			)
+			local okPlayer, parsedPlayer = playerArg:prepare()
+			sert.eq(okPlayer, true)
+			sert.eq(parsedPlayer, regular)
+			sert.eq(_K.Data.targetLimits[20], 1)
+		end
+	)
+
+	test(
+		"Exact DisplayName, Ban, and Member name collisions fall through to authorized siblings and restore targetLimits on total failure",
+		function()
+			local h, _K, Argument = newMountedK()
+
+			local mod = h.env:addPlayer(20, "ModCaller")
+			mod:SetAttribute("_KRolesLoaded", true)
+			_K.Auth.userRoleAdd(20, "mod")
+
+			-- Two players sharing the exact same DisplayName "Hero": admin (higher rank, sorted first by Name) vs regular (authorized)
+			local highHero = h.env:addPlayer(30, "AlphaUser")
+			highHero.DisplayName = "Hero"
+			highHero:SetAttribute("_KRolesLoaded", true)
+			_K.Auth.userRoleAdd(30, "admin")
+
+			local lowHero = h.env:addPlayer(40, "BetaUser")
+			lowHero.DisplayName = "Hero"
+			lowHero:SetAttribute("_KRolesLoaded", true)
+			_K.Auth.userRoleAdd(40, "vip")
+
+			-- Exact DisplayName collision falls through to authorized sibling
+			_K.Data.targetLimits[20] = 0
+			local heroArg = Argument.new(
+				makeCommandContext(_K, 20),
+				{ type = "player", name = "Player", lowerRank = true },
+				1,
+				"hero"
+			)
+			local okHero, parsedHero = heroArg:prepare()
+			sert.eq(okHero, true)
+			sert.eq(parsedHero, lowHero)
+			sert.eq(_K.Data.targetLimits[20], 1)
+
+			-- Exact _KDisplayName collision also falls through
+			highHero:SetAttribute("_KDisplayName", "CustomNick")
+			lowHero:SetAttribute("_KDisplayName", "CustomNick")
+			_K.Data.targetLimits[20] = 0
+			local kDispArg = Argument.new(
+				makeCommandContext(_K, 20),
+				{ type = "player", name = "Player", lowerRank = true },
+				1,
+				"customnick"
+			)
+			local okKDisp, parsedKDisp = kDispArg:prepare()
+			sert.eq(okKDisp, true)
+			sert.eq(parsedKDisp, lowHero)
+
+			-- When ALL player candidates fail, targetLimits[from] is restored to savedCount
+			highHero.DisplayName = "BossOnly"
+			lowHero.DisplayName = "OtherDisplay"
+			highHero:SetAttribute("_KDisplayName", nil)
+			lowHero:SetAttribute("_KDisplayName", nil)
+			local failPlayerSelf =
+				makeArgSelf(_K, 20, { type = "player", name = "Player", lowerRank = true }, "bossonly")
+			_K.Data.targetLimits[20] = 3
+			local failPlayerVal = _K.Registry.types.player.parse("bossonly", failPlayerSelf)
+			sert.eq(failPlayerVal, nil)
+			sert.eq(_K.Data.targetLimits[20], 3)
+
+			-- Exact Ban cached-name collision: saved ban ("801") + server ban ("802") both named "TwinBan"
+			_K.Data.bans["801"] = { "TwinBan", "perm", -1, 30 }
+			_K.Data.bans["802"] = { "TwinBan", "server", nil, 20 }
+			_K.Data.targetLimits[20] = 0
+			local twinBanArg = Argument.new(makeCommandContext(_K, 20), { type = "ban", name = "Ban" }, 1, "twinban")
+			local okTwinBan, parsedTwinBan = twinBanArg:prepare()
+			sert.eq(okTwinBan, true)
+			sert.eq(parsedTwinBan, "802")
+			sert.eq(_K.Data.targetLimits[20], 1)
+
+			-- When ALL ban candidates fail, targetLimits[from] is restored
+			_K.Data.bans["803"] = { "LockedBan", "perm", -1, 30 }
+			local failBanSelf = makeArgSelf(_K, 20, { type = "ban", name = "Ban" }, "lockedban")
+			_K.Data.targetLimits[20] = 4
+			local failBanVal = _K.Registry.types.ban.parse("lockedban", failBanSelf)
+			sert.eq(failBanVal, nil)
+			sert.eq(_K.Data.targetLimits[20], 4)
+
+			-- Exact Member name collision: higher-rank "30" + lower-rank "40" both named "TwinMember"
+			_K.Data.members["30"].name = "TwinMember"
+			_K.Data.members["40"].name = "TwinMember"
+			_K.Data.targetLimits[20] = 0
+			local twinMemberArg = Argument.new(
+				makeCommandContext(_K, 20),
+				{ type = "member", name = "Member", lowerRank = true, skipOfflineRank = true },
+				1,
+				"twinmember"
+			)
+			local okTwinMember, parsedTwinMember = twinMemberArg:prepare()
+			sert.eq(okTwinMember, true)
+			sert.eq(parsedTwinMember, "40")
+			sert.eq(_K.Data.targetLimits[20], 1)
+
+			-- When ALL member candidates fail, targetLimits[from] is restored
+			_K.Data.members["30"].name = "AdminOnlyMember"
+			local failMemberSelf = makeArgSelf(
+				_K,
+				20,
+				{ type = "member", name = "Member", lowerRank = true, skipOfflineRank = true },
+				"adminonlymember"
+			)
+			_K.Data.targetLimits[20] = 5
+			local failMemberVal = _K.Registry.types.member.parse("adminonlymember", failMemberSelf)
+			sert.eq(failMemberVal, nil)
+			sert.eq(_K.Data.targetLimits[20], 5)
 		end
 	)
 end)

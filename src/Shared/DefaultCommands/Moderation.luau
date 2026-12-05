@@ -1135,6 +1135,31 @@ return {
 				)
 			end
 
+			function env.refreshTools()
+				if not built then
+					return
+				end
+				local window = rawget(env, "window")
+				if not window or not window._instance.Visible then
+					return
+				end
+				if env.target:peek() ~= nil or env.command:peek() ~= "give" then
+					return
+				end
+				local toolNames = {}
+				if _K.tools and #_K.tools > 1 then
+					for _, tool in _K.tools do
+						if not table.find(toolNames, tool.Name) then
+							table.insert(toolNames, tool.Name)
+						end
+					end
+				end
+				local scroller = rawget(env, "scroller")
+				if scroller then
+					scroller.List(toolNames)
+				end
+			end
+
 			return setmetatable(env, {
 				__index = function(self, key)
 					if key == "window" or key == "scroller" then
