@@ -14,6 +14,7 @@ local credits: Credits = {
 		{ Id = 44391621, GitHub = "kohltastrophe", Tooltip = "Creator of Kohl's Admin." }, -- kohl
 
 		-- contributors
+		{ Id = 9166511546, GitHub = "adityadees" }, -- adityadees
 		{ Id = 41336494, GitHub = "calculatous" }, -- Calculatous
 		{ Id = 352492, GitHub = "DylWithlt" }, -- DylWithlt
 		{ Id = 11095529532, GitHub = "MarkCrillio" }, -- ev1lmark
