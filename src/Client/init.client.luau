@@ -34,6 +34,7 @@ _K.client = {
 	slashCommands = {} :: { [string]: boolean },
 
 	playerPrefix = _K.Flux.signal(";"),
+	showStatusBar = _K.Flux.signal(true),
 }
 
 local topbarPlusSignal = _K.Util.Signal.new()

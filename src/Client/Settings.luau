@@ -409,6 +409,22 @@ local function buildLocalSection(ctx: any)
 			},
 		}
 	end)
+	addItem(localLineItems, function()
+		return UI.new "ListItem" {
+			Text = "Status Bar",
+			Tooltip = "Shows the ping and performance bar at the bottom of the dashboard, only affects the client.",
+			UI.new "Switch" {
+				Value = function()
+					return _K.client.showStatusBar()
+				end,
+				[UI.Hook] = {
+					Value = function(value)
+						_K.client.showStatusBar(value)
+					end,
+				},
+			},
+		}
+	end)
 	return localLineItems
 end
 
