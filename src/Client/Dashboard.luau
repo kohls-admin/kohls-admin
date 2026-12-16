@@ -134,10 +134,31 @@ local timeTooltip = UI.new "Tooltip" {
 	Parent = titleBar.Left.Title,
 }
 
+-- The local UTC offset as text, e.g. "UTC+7", "UTC-3:30" or "UTC".
+local function formatUtcOffset(now: DateTime): string
+	local localTime = now:ToLocalTime()
+	local localAsUtc = DateTime.fromUniversalTime(
+		localTime.Year,
+		localTime.Month,
+		localTime.Day,
+		localTime.Hour,
+		localTime.Minute,
+		localTime.Second
+	)
+	local offsetMinutes = math.round((localAsUtc.UnixTimestamp - now.UnixTimestamp) / 60)
+	if offsetMinutes == 0 then
+		return "UTC"
+	end
+	local sign = if offsetMinutes < 0 then "-" else "+"
+	local hours = math.abs(offsetMinutes) // 60
+	local minutes = math.abs(offsetMinutes) % 60
+	return if minutes == 0 then `UTC{sign}{hours}` else `UTC{sign}{hours}:{string.format("%02d", minutes)}`
+end
+
 local function updateClockDisplay()
 	local now = DateTime.now()
 	dashboard.Title(now:FormatLocalTime("LT", "en-us"))
-	timeTooltip.Text(now:FormatLocalTime("dddd, LL", UI.LocalPlayer.LocaleId))
+	timeTooltip.Text(`{now:FormatLocalTime("dddd, LL", UI.LocalPlayer.LocaleId)} ({formatUtcOffset(now)})`)
 end
 dashboardVisibleSignal:Connect(function()
 	if dashboard._instance.Visible then
