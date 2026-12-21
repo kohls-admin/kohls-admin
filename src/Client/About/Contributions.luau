@@ -13,7 +13,7 @@ export type Contributions = {
 
 local contributions: Contributions = {
 	recent = {
-		["kohltastrophe"] = 661,
+		["kohltastrophe"] = 628,
 		["ItzMrRatsP"] = 5,
 		["luv2trilogy"] = 3,
 		["vonials"] = 3,
@@ -91,7 +91,7 @@ local contributions: Contributions = {
 		[3230955923] = { name = "napiw132", displayName = "Napiw", verified = false },
 		[3357116228] = { name = "TheirNpc", displayName = "Yuu", verified = false },
 		[3470429081] = { name = "MercuryJPN", displayName = "MercuryJPN", verified = false },
-		[3727541395] = { name = "p3taliie", displayName = "petal", verified = false },
+		[3727541395] = { name = "pastelkttn", displayName = "pastelkitten", verified = false },
 		[7034077053] = { name = "johnny_klebitz1", displayName = "Wingstosky", verified = false },
 		[11095529532] = { name = "ev1lmark", displayName = "Mark", verified = false },
 	},
