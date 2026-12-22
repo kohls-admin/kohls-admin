@@ -371,12 +371,12 @@ return {
 	{
 		name = "insert",
 		aliases = { "ins" },
-		description = "Inserts a model at the player's position.",
+		description = "Inserts a model at the player's position. The model must be in the game creator's inventory.",
 		args = {
 			{
 				type = "integer",
 				name = "AssetId",
-				description = "The assetId of the model.",
+				description = "The assetId of the model. It must be in the game creator's inventory.",
 			},
 		},
 
