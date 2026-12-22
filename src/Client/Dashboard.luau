@@ -387,6 +387,7 @@ end
 UI.new "Frame" {
 	Name = "StatusBar",
 	Parent = dashboard._instance.Frame,
+	Visible = _K.client.showStatusBar,
 	LayoutOrder = 2 ^ 31 - 1,
 	AnchorPoint = Vector2.new(0, 1),
 	BackgroundTransparency = 1,
