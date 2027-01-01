@@ -28,7 +28,7 @@ for i, value in suggestedUnits do
 	local capitalized = if #value > 2 then string.upper(string.sub(value, 1, 1)) .. string.sub(value, 2) else value
 	defaultSuggestions[i + 2] = { "1" .. value, "1 " .. capitalized }
 	if #value > 1 then
-		pluralUnits[i + 2] = value .. "s"
+		table.insert(pluralUnits, value .. "s")
 	end
 end
 
@@ -86,14 +86,14 @@ return function(_K)
 				local names = { { "0", "0 Session" }, { "-1", "-1 Forever" } }
 				if number > 0 then
 					local original = if number > 1 then pluralUnits else suggestedUnits
-					for i, value in original do
+					for _, value in original do
 						local capitalized = if #value > 2
 							then string.upper(string.sub(value :: string, 1, 1)) .. string.sub(value :: string, 2)
 							else value
-						names[i + 1] = {
+						table.insert(names, {
 							number .. value,
 							number .. " " .. capitalized,
-						}
+						})
 					end
 				end
 				return names
