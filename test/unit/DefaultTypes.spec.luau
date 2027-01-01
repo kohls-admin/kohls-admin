@@ -361,11 +361,21 @@ describe("DefaultTypes · Time", function()
 		local sugNeg = timeType.suggestions("-")
 		sert.eq(#sugNeg, 2)
 
+		-- the units come after Session and Forever, not in place of them
 		local sugOne = timeType.suggestions("1")
-		sert.eq(#sugOne > 2, true)
+		sert.eq(sugOne[1][1], "0")
+		sert.eq(sugOne[2][1], "-1")
+		sert.eq(sugOne[3][1], "1second")
 
+		-- no gaps, so the list keeps its order
 		local sugFive = timeType.suggestions("5")
-		sert.eq(#sugFive > 2, true)
+		sert.eq(sugFive[2][1], "-1")
+		sert.eq(sugFive[3][1], "5seconds")
+		local count = 0
+		for _ in sugFive do
+			count += 1
+		end
+		sert.eq(#sugFive, count)
 	end)
 
 	test("timeSimple accepts only input made entirely of durations", function()
